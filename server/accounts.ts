@@ -36,6 +36,8 @@ const BACKOFF_MAX_MS = 30 * 60_000;
 // An expired login is renewed with a tiny run at most this often per account, and the run gets this long.
 const RENEW_EVERY_MS = 30 * 60_000;
 const RENEW_TIMEOUT_MS = 2 * 60_000;
+// A login ending within this long gets a heads-up on Slack, so someone can log it in again first.
+export const LOGIN_ENDS_SOON_MS = 3 * 24 * 3600_000;
 
 // Claude's usual folder, the account called "main" that's there from the start. It holds every
 // session, so it can't be removed, and runs on it go without CLAUDE_CONFIG_DIR. Whether it's a main or
@@ -148,8 +150,22 @@ export function accountsNeedingRepair(): { id: number; name: string; problem: st
       id: a.id,
       name: a.name,
       problem: a.folder_exists ? a.login_error! : `Its folder ${a.config_dir} is missing.`,
-      fix: isDefault(a) ? "claude" : `add-account ${a.name}`,
+      fix: fixCommand(a),
     }));
+}
+
+// The command that logs an account in again, in the container's terminal.
+const fixCommand = (a: { name: string; config_dir: string }) => (isDefault(a) ? "claude" : `add-account ${a.name}`);
+
+// Accounts that work now but whose login ends soon, with how to log each in again before it does.
+export function accountsEndingSoon(nowMs = Date.now()): { id: number; name: string; ends_at: string; fix: string }[] {
+  return accountStates()
+    .filter((a) => a.enabled && a.folder_exists && !a.login_error && a.login_ends_at)
+    .filter((a) => {
+      const ends = Date.parse(a.login_ends_at!);
+      return ends > nowMs && ends - nowMs <= LOGIN_ENDS_SOON_MS;
+    })
+    .map((a) => ({ id: a.id, name: a.name, ends_at: a.login_ends_at!, fix: fixCommand(a) }));
 }
 
 // ---- Usage ----
@@ -172,6 +188,7 @@ async function checkUsage(a: AccountRow): Promise<void> {
   const fields: Partial<AccountRow> = { usage_checked_at: now() };
   const login = readLogin(a.config_dir);
   if (login?.rateLimitTier) fields.plan_tier = login.rateLimitTier;
+  fields.login_ends_at = login?.endsAt ? new Date(login.endsAt).toISOString() : null;
   // Logging in again clears a login problem.
   if (a.login_error && a.login_error_at && loginChangedSince(a.config_dir, a.login_error_at)) {
     fields.login_error = null;
@@ -186,6 +203,12 @@ async function checkUsage(a: AccountRow): Promise<void> {
       fields.usage_error = "No saved login to read usage with.";
     } else if (!a.login_error || fields.login_error === null) {
       fields.login_error = `Not logged in. Run add-account ${a.name} in the container.`;
+      fields.login_error_at = now();
+    }
+  } else if (login.endsAt && login.endsAt <= Date.now()) {
+    // Past the login's own end, Claude won't renew it, so don't wait for a run to fail on it.
+    if (loginOk) {
+      fields.login_error = `This login reached its time limit on ${new Date(login.endsAt).toISOString().slice(0, 16).replace("T", " ")} UTC and can't be renewed. Run ${fixCommand(a)} in the container and /login again.`;
       fields.login_error_at = now();
     }
   } else if (login.expiresAt && login.expiresAt < Date.now()) {
@@ -368,6 +391,8 @@ export function accountViews() {
       plan_size_auto: planSizeFromTier(a.plan_tier) ?? 1,
       limited_until: a.limited_until && Date.parse(a.limited_until) > nowMs ? a.limited_until : null,
       login_error: a.login_error,
+      login_ends_at: a.login_ends_at,
+      login_ends_soon: !!a.login_ends_at && Date.parse(a.login_ends_at) - nowMs <= LOGIN_ENDS_SOON_MS,
       five_hour_pct: a.five_hour_pct == null ? null : fiveHour,
       five_hour_limit: hasFiveHourLimit(a),
       five_hour_resets_at: a.five_hour_resets_at,

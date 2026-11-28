@@ -255,7 +255,7 @@ export function SettingsPage() {
             checked={form.alert_account_repair}
             onChange={(e) => set("alert_account_repair", e.target.checked)}
           />
-          Alert when a Claude account needs logging in again, with how to fix it, and when it works again
+          Alert when a Claude account needs logging in again, with how to fix it, and when it works again. Also a heads-up 3 days before a login ends
         </label>
 
         {message && <div className={message.ok ? "form-ok" : "form-error"}>{message.text}</div>}
@@ -347,6 +347,9 @@ function Accounts({ thresholds }: { thresholds: Settings }) {
                   {a.share_pct != null && <div className="sub">{a.share_pct}% of new runs</div>}
                   {a.limited_until && <div className="sub">Until {clock(a.limited_until)}</div>}
                   {a.login_error && <div className="sub">{a.login_error}</div>}
+                  {a.login_ends_at && !a.login_error && (
+                    <div className={`sub${a.login_ends_soon ? " warn" : ""}`}>Login ends {clock(a.login_ends_at)}</div>
+                  )}
                 </td>
                 <td>
                   {a.five_hour_limit ? (

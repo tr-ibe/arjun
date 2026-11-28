@@ -123,6 +123,9 @@ export interface Account {
   plan_size_auto: number;
   limited_until: string | null;
   login_error: string | null;
+  // When the saved login ends for good; soon is within the few days a Slack heads-up is sent.
+  login_ends_at: string | null;
+  login_ends_soon: boolean;
   five_hour_pct: number | null;
   // False when the plan has only the weekly limit (verified Ultra).
   five_hour_limit: boolean;

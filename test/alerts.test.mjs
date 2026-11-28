@@ -235,3 +235,35 @@ test("an account whose login can't be renewed alerts once with the fix, and agai
   // The no-accounts alert is still on: its own state no longer overwrites the setting.
   assert.equal((await call("GET", "/api/settings")).data.settings.alert_no_accounts, true);
 });
+
+test("a login ending within 3 days gets one heads-up, and a new login with a later end date ends it", async () => {
+  const dir = join(tmp, "accounts", "soon");
+  const login = (endsAt) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, ".credentials.json"),
+      JSON.stringify({ claudeAiOauth: { accessToken: "tok-soon", expiresAt: Date.now() + 86400_000, refreshTokenExpiresAt: endsAt } }),
+    );
+  };
+  login(Date.now() + 10 * 86400_000);
+  const before = posted.length;
+  await call("POST", "/api/accounts/check", {});
+  await sleep(1_500);
+  assert.deepEqual(postedSince(before).filter((t) => t.includes("*soon*")), [], "nothing while it's 10 days off");
+
+  const endsAt = Date.now() + 2 * 86400_000;
+  login(endsAt);
+  await call("POST", "/api/accounts/check", {});
+  const alert = await waitFor(() => postedSince(before).find((t) => t.includes("*soon*'s login ends")), "warned");
+  assert.ok(alert.includes(`<!date^${Math.floor(endsAt / 1000)}^`), alert);
+  assert.match(alert, /run `add-account soon`, then `\/login` and `\/exit`/);
+  assert.match(alert, /<https:\/\/arjun.example.com\/settings\|Open the console>/);
+  await call("POST", "/api/accounts/check", {});
+  await sleep(1_500);
+  assert.equal(postedSince(before).filter((t) => t.includes("*soon*")).length, 1, "not repeated");
+
+  login(Date.now() + 29 * 86400_000);
+  await call("POST", "/api/accounts/check", {});
+  await sleep(1_500);
+  assert.equal(postedSince(before).filter((t) => t.includes("*soon*")).length, 1, "nothing for the new login");
+});

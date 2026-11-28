@@ -126,6 +126,8 @@ To stop using an account for a while without removing it, **Turn off** is enough
 
 When a row says **Needs login** (Slack gets an alert too): run `add-account <name>` (or `claude` for main), `/login`, `/exit`. Arjun notices the new login on its next check, or press **Try again** on the row.
 
+Every login ends about a month after signing in, however often it's renewed. Each row shows **Login ends …**, and Slack gets a heads-up three days before, so the account can be logged in again the same way before runs start failing on it.
+
 ### Putting a different subscription behind an account
 
 To keep an account's name but change the Claude subscription behind it:

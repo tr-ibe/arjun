@@ -1,11 +1,11 @@
-import { accountsBlocked, accountsNeedingRepair, getAccount } from "./accounts.js";
+import { accountsBlocked, accountsEndingSoon, accountsNeedingRepair, getAccount } from "./accounts.js";
 import { config } from "./config.js";
 import { db, getRun, getTask, type RunRow } from "./db.js";
 import { getSettings, getState, queuePausedSince, setState, type Settings } from "./settings.js";
 
 // Slack alerts, posted as Arjun with SLACK_USER_TOKEN to the channel set on the Settings page:
-// a run that ends needing a person, a queue left paused, no Claude account able to take runs, and a
-// Claude account that needs logging in again.
+// a run that ends needing a person, a queue left paused, no Claude account able to take runs, a
+// Claude account that needs logging in again, and one whose login ends in the next few days.
 
 // No account counts as blocked until it has been for this many checks in a row, so a usage
 // reading that crosses a threshold for a moment doesn't alert.
@@ -183,12 +183,36 @@ function checkRepairs(s: Settings): void {
   if (JSON.stringify(next) !== JSON.stringify(alerted)) setState("alert_account_repair_sent", next);
 }
 
+// A heads-up once per login (an account and its end date) that ends in the next few days, so someone
+// logs it in again before runs start failing on it. A new login has a new end date, so it starts afresh.
+// Part of the repair alerts: the same setting turns both on and off.
+function checkLoginsEnding(s: Settings): void {
+  const alerted = getState<Record<string, string>>("alert_login_ending_sent") ?? {};
+  if (!s.alert_account_repair) {
+    if (Object.keys(alerted).length) setState("alert_login_ending_sent", null);
+    return;
+  }
+  const next: Record<string, string> = {};
+  for (const a of accountsEndingSoon()) {
+    next[a.id] = a.ends_at;
+    if (alerted[a.id] === a.ends_at) continue;
+    send(
+      [
+        `Claude account *${esc(a.name)}*'s login ends ${slackTime(a.ends_at)}. After that no runs go to it until it's logged in again.`,
+        `To renew it now, open the container's terminal, run \`${a.fix}\`, then \`/login\` and \`/exit\`.${consoleLink(s, "/settings")}`,
+      ].join("\n"),
+    );
+  }
+  if (JSON.stringify(next) !== JSON.stringify(alerted)) setState("alert_login_ending_sent", next);
+}
+
 export function checkAlerts(): void {
   const s = getSettings();
   if (!canAlert(s)) return;
   checkPause(s);
   checkAccounts(s);
   checkRepairs(s);
+  checkLoginsEnding(s);
 }
 
 export function startAlerts(logger: typeof log): void {
