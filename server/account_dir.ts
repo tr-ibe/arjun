@@ -70,6 +70,10 @@ export interface StoredLogin {
   scopes: string[] | null;
   // E.g. "default_claude_max_5x". Says how big the plan is.
   rateLimitTier: string | null;
+  // When the login itself ends (ms). Claude Code renews the access token as often as it likes, but
+  // not past this: after it, Claude says "this login reached its time limit" and only /login helps.
+  // About a month after signing in. Older logins don't have it.
+  endsAt: number | null;
 }
 
 export function readLogin(dir: string): StoredLogin | null {
@@ -82,6 +86,7 @@ export function readLogin(dir: string): StoredLogin | null {
       expiresAt: typeof oauth.expiresAt === "number" ? oauth.expiresAt : null,
       scopes: Array.isArray(oauth.scopes) ? oauth.scopes : null,
       rateLimitTier: typeof oauth.rateLimitTier === "string" ? oauth.rateLimitTier : null,
+      endsAt: typeof oauth.refreshTokenExpiresAt === "number" && oauth.refreshTokenExpiresAt > 0 ? oauth.refreshTokenExpiresAt : null,
     };
   } catch {
     return null;

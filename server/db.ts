@@ -71,6 +71,8 @@ export interface AccountRow {
   // The rate-limit tier saved with the login, and a plan size set in Settings over the one it implies.
   plan_tier: string | null;
   plan_size: number | null;
+  // When the saved login ends for good, from the login itself.
+  login_ends_at: string | null;
   created_at: string;
 }
 
@@ -206,6 +208,7 @@ if (!runColumns.includes("history_removed_at")) {
 const accountColumns = (db.prepare("PRAGMA table_info(accounts)").all() as { name: string }[]).map((c) => c.name);
 if (!accountColumns.includes("plan_tier")) db.exec("ALTER TABLE accounts ADD COLUMN plan_tier TEXT");
 if (!accountColumns.includes("plan_size")) db.exec("ALTER TABLE accounts ADD COLUMN plan_size REAL");
+if (!accountColumns.includes("login_ends_at")) db.exec("ALTER TABLE accounts ADD COLUMN login_ends_at TEXT");
 if (!accountColumns.includes("role")) {
   // Before roles, Claude's usual folder was the one main account and every other was a fallback.
   db.exec("ALTER TABLE accounts ADD COLUMN role TEXT NOT NULL DEFAULT 'fallback'");

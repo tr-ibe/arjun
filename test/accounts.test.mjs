@@ -32,7 +32,8 @@ const setUsage = (name, fiveHour, resetsInHours = 3, { weekly = true } = {}) => 
   if (weekly) usage[name].seven_day = { utilization: 10, resets_at: LATER };
 };
 
-function login(dir, name, { expiresAt = Date.now() + 86400_000 } = {}) {
+// endsAt is when the login itself ends (refreshTokenExpiresAt), about a month after signing in.
+function login(dir, name, { expiresAt = Date.now() + 86400_000, endsAt = Date.now() + 29 * 86400_000 } = {}) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(
     join(dir, ".credentials.json"),
@@ -40,6 +41,7 @@ function login(dir, name, { expiresAt = Date.now() + 86400_000 } = {}) {
       claudeAiOauth: {
         accessToken: `tok-${name}`,
         expiresAt,
+        refreshTokenExpiresAt: endsAt,
         scopes: ["user:inference", "user:profile"],
         rateLimitTier: "default_claude_max_5x",
       },
@@ -361,4 +363,31 @@ test("an expired login is renewed with a tiny run, and its usage read again", as
   const renewals = readFileSync(join(dir, "renewals.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(renewals.length, 1);
   assert.deepEqual(renewals[0].slice(0, 4), ["-p", "Reply with the single word OK.", "--model", "haiku"]);
+});
+
+test("a login past its end date shows Needs login without waiting for a run, and logging in again clears it", async () => {
+  const dir = join(accountsDir, "ended");
+  setUsage("ended", 5);
+  login(dir, "ended", { endsAt: Date.now() + 2 * 86400_000 });
+  let ended = byName(await check(), "ended");
+  assert.equal(ended.state, "Ready");
+  assert.equal(ended.login_ends_soon, true, "ends within 3 days");
+  assert.ok(Math.abs(Date.parse(ended.login_ends_at) - (Date.now() + 2 * 86400_000)) < 60_000);
+
+  await call("PATCH", `/api/accounts/${ended.id}`, { enabled: false }); // no runs land on it meanwhile
+  login(dir, "ended", { endsAt: Date.now() - 60_000 });
+  await call("PATCH", `/api/accounts/${ended.id}`, { enabled: true });
+  ended = byName(await check(), "ended");
+  assert.equal(ended.state, "Needs login");
+  assert.match(ended.login_error, /reached its time limit .* Run add-account ended in the container and \/login again\./);
+  assert.equal(existsSync(join(dir, "renewals.log")), false, "no renewal run: Claude can't renew it");
+  // Checking again keeps it, though the usage endpoint would still answer.
+  assert.equal(byName(await check(), "ended").state, "Needs login");
+
+  await sleep(20); // the new login file is newer than the problem
+  login(dir, "ended");
+  ended = byName(await check(), "ended");
+  assert.equal(ended.state, "Ready");
+  assert.equal(ended.login_error, null);
+  assert.equal(ended.login_ends_soon, false);
 });
