@@ -7,18 +7,17 @@ import { prepareAccountDir, readLogin } from "./account_dir.js";
 import { config, SECRET_ENV } from "./config.js";
 import { db, now, type AccountRow } from "./db.js";
 import { detectUsageLimit } from "./limit.js";
+import { learn, LEARN_DAYS, sumOver, type Learned } from "./forecast.js";
 import {
-  chooseAccount,
   currentPct,
   detectLoginFailure,
   nextFreeAt,
   hasFiveHourLimit,
   hasWeeklyLimit,
   parseUsage,
+  plan,
   planSizeFromTier,
-  poolScore,
-  sharing,
-  underSwitchOver,
+  RECENT_MS,
   type AccountState,
 } from "./routing.js";
 import { getSettings, ValidationError } from "./settings.js";
@@ -102,9 +101,26 @@ function runningByAccount(): Map<number | null, number> {
   return new Map(rows.map((r) => [r.account_id, r.n]));
 }
 
+// Run-minutes on each account over the last RECENT_MS, counting runs still going up to now. A run
+// lasts at most a day (the longest timeout), so older starts can't reach into the window.
+function recentMinutesByAccount(nowMs = Date.now()): Map<number, number> {
+  const since = nowMs - RECENT_MS;
+  const rows = db
+    .prepare("SELECT account_id, started_at, ended_at FROM runs WHERE started_at > ? AND account_id IS NOT NULL")
+    .all(new Date(nowMs - 24 * 3600_000).toISOString()) as { account_id: number; started_at: string; ended_at: string | null }[];
+  const out = new Map<number, number>();
+  for (const r of rows) {
+    const start = Math.max(Date.parse(r.started_at), since);
+    const end = r.ended_at ? Date.parse(r.ended_at) : nowMs;
+    if (end > start) out.set(r.account_id, (out.get(r.account_id) ?? 0) + (end - start) / 60_000);
+  }
+  return out;
+}
+
 // Claude makes its usual folder itself on first run; an extra account's folder holds its login.
 function accountStates(): Account[] {
   const running = runningByAccount();
+  const recent = recentMinutesByAccount();
   return listAccounts().map((a) => ({
     ...a,
     enabled: !!a.enabled,
@@ -114,18 +130,69 @@ function accountStates(): Account[] {
     plan_size: planSize(a),
     plan_size_set: a.plan_size,
     running: running.get(a.id) ?? 0,
+    recent_minutes: recent.get(a.id) ?? 0,
   }));
+}
+
+// ---- What routing learns from the past (see forecast.ts) ----
+
+// Learning reads weeks of readings and runs, so it's done again at most this often; the plan itself
+// is worked out for every run from the latest readings.
+const LEARN_EVERY_MS = 10 * 60_000;
+let learnedCache: { at: number; value: Learned } | null = null;
+
+export function learned(nowMs = Date.now()): Learned {
+  if (learnedCache && nowMs - learnedCache.at < LEARN_EVERY_MS) return learnedCache.value;
+  const since = new Date(nowMs - LEARN_DAYS * 86400_000).toISOString();
+  const ms = (iso: string | null) => (iso ? Date.parse(iso) : null);
+  const readings = (
+    db.prepare("SELECT * FROM usage_readings WHERE at >= ?").all(since) as {
+      account_id: number;
+      at: string;
+      five_hour_pct: number | null;
+      five_hour_resets_at: string | null;
+      seven_day_pct: number | null;
+      seven_day_resets_at: string | null;
+    }[]
+  ).map((r) => ({ ...r, at: Date.parse(r.at), five_hour_resets_at: ms(r.five_hour_resets_at), seven_day_resets_at: ms(r.seven_day_resets_at) }));
+  const runs = (
+    db.prepare("SELECT account_id, started_at, ended_at FROM runs WHERE started_at >= ?").all(since) as {
+      account_id: number | null;
+      started_at: string;
+      ended_at: string | null;
+    }[]
+  ).map((r) => ({ account_id: r.account_id, start: Date.parse(r.started_at), end: r.ended_at ? Date.parse(r.ended_at) : nowMs }));
+  const accounts = listAccounts().map((a) => ({ id: a.id, is_main: a.role === "main", plan_size: planSize(a) }));
+  const value = learn({ accounts, readings, runs, nowMs });
+  learnedCache = { at: nowMs, value };
+  return value;
+}
+
+// A role or plan change changes what's learned (a main's use is all Arjun's).
+function forgetLearned(): void {
+  learnedCache = null;
+}
+
+const routingSettings = () => {
+  const s = getSettings();
+  return { keep_weekly_pct: s.keep_weekly_pct, keep_5h_pct: s.keep_5h_pct };
+};
+
+function currentPlan(states = accountStates(), nowMs = Date.now()) {
+  return plan(states, learned(nowMs), routingSettings(), nowMs);
 }
 
 // The account the next run should use, or null when none can take one.
 export function pickAccount(): Account | null {
-  return chooseAccount(accountStates(), getSettings());
+  const states = accountStates();
+  const id = currentPlan(states).next;
+  return states.find((a) => a.id === id) ?? null;
 }
 
 // Why nothing can start, when no account can take a run.
 export function accountsBlocked(): { until: string | null; reason: string } | null {
   const states = accountStates();
-  if (chooseAccount(states, getSettings())) return null;
+  if (currentPlan(states).next != null) return null;
   const until = nextFreeAt(states);
   return until
     ? { until, reason: "Every Claude account has reached its usage limit." }
@@ -184,6 +251,18 @@ const backoff = new Map<number, { times: number; until: number }>();
 const backedOff = (id: number) => (backoff.get(id)?.until ?? 0) > Date.now();
 const checkedWithin = (a: AccountRow, ms: number) => !!a.usage_checked_at && Date.now() - Date.parse(a.usage_checked_at) < ms;
 
+const saveReading = db.prepare(
+  `INSERT INTO usage_readings (account_id, at, five_hour_pct, five_hour_resets_at, seven_day_pct, seven_day_resets_at)
+   VALUES (?, ?, ?, ?, ?, ?)`,
+);
+// Readings older than learning looks back, with a week to spare, are deleted once an hour.
+let prunedAt = 0;
+function pruneReadings(): void {
+  if (Date.now() - prunedAt < 3600_000) return;
+  prunedAt = Date.now();
+  db.prepare("DELETE FROM usage_readings WHERE at < ?").run(new Date(Date.now() - (LEARN_DAYS + 7) * 86400_000).toISOString());
+}
+
 async function checkUsage(a: AccountRow): Promise<void> {
   const fields: Partial<AccountRow> = { usage_checked_at: now() };
   const login = readLogin(a.config_dir);
@@ -231,7 +310,10 @@ async function checkUsage(a: AccountRow): Promise<void> {
         fields.usage_error = `Anthropic is limiting usage checks. Next try at ${new Date(until).toISOString().slice(11, 16)} UTC; until then the last reading is used.`;
       } else {
         const usage = res.ok ? parseUsage(await res.json().catch(() => null)) : null;
-        if (usage) Object.assign(fields, usage, { usage_error: null });
+        if (usage) {
+          Object.assign(fields, usage, { usage_error: null });
+          saveReading.run(a.id, fields.usage_checked_at, usage.five_hour_pct, usage.five_hour_resets_at, usage.seven_day_pct, usage.seven_day_resets_at);
+        }
         else fields.usage_error = res.ok ? "Couldn't read the usage reply." : `Usage check failed (HTTP ${res.status}).`;
         if (res.ok) backoff.delete(a.id);
         // The token was refused before it expired (revoked, or renewed elsewhere): let Claude sort it out.
@@ -318,14 +400,13 @@ export async function checkAllAccounts({ force = false } = {}): Promise<void> {
       (r) => r.account_id,
     ),
   );
-  // The accounts the next runs could go to: every account in the group runs are being shared between,
-  // since they're weighed against each other on their readings.
-  const candidates = new Set<number>();
-  if (busy) for (const a of sharing(accountStates(), getSettings()).accounts) candidates.add(a.id);
+  pruneReadings();
+  // While there's work, every account could take the next run and is weighed on its reading, so all
+  // are read often. When there's none, readings now and then are enough to learn the owners' use.
   const due = (a: AccountRow) => {
     if (backedOff(a.id)) return false;
     if (force) return true;
-    const active = running.has(a.id) || candidates.has(a.id);
+    const active = busy || running.has(a.id);
     return !checkedWithin(a, active ? ACTIVE_CHECK_EVERY_MS : IDLE_CHECK_EVERY_MS);
   };
   await Promise.all(listAccounts().filter((a) => a.enabled && due(a)).map(checkUsage));
@@ -352,16 +433,17 @@ export function startAccountChecks(log: FastifyBaseLogger, onChecked: () => void
 // ---- For the Settings page ----
 
 export function accountViews() {
-  const s = getSettings();
   const states = accountStates();
   const nowMs = Date.now();
-  const group = sharing(states, s, nowMs);
-  const next = group.accounts[0];
-  // While runs are shared between two or more accounts, each one's share, in proportion to its score.
-  const shared = group.accounts.length > 1 ? group.accounts : [];
-  const scores = new Map(shared.map((a) => [a.id, poolScore(a, nowMs)]));
-  const total = [...scores.values()].reduce((sum, v) => sum + v, 0);
+  const model = learned(nowMs);
+  const current = plan(states, model, routingSettings(), nowMs);
+  const plans = new Map(current.accounts.map((p) => [p.id, p]));
+  // Each account's share of new runs this hour, in proportion to its target.
+  const total = current.accounts.filter((p) => p.ready).reduce((sum, p) => sum + p.target, 0);
+  const round = (v: number | null) => (v == null ? null : Math.round(v));
   return states.map((a) => {
+    const p = plans.get(a.id)!;
+    const m = model.accounts.get(a.id);
     const fiveHour = currentPct(a.five_hour_pct, a.five_hour_resets_at, nowMs);
     const weekly = currentPct(a.seven_day_pct, a.seven_day_resets_at, nowMs);
     let state: string;
@@ -370,7 +452,7 @@ export function accountViews() {
     else if (a.login_error) state = "Needs login";
     else if (a.limited_until && Date.parse(a.limited_until) > nowMs) state = "Limit reached";
     else if (fiveHour >= 100 || weekly >= 100) state = "Full";
-    else if (a.is_main && !underSwitchOver(a, s, nowMs)) state = "In reserve";
+    else if (p.target <= 0) state = a.is_main ? "Full" : "Left to owner";
     else state = "Ready";
     return {
       id: a.id,
@@ -382,8 +464,19 @@ export function accountViews() {
       is_default: a.is_default,
       folder_exists: a.folder_exists,
       state,
-      next: next?.id === a.id,
-      share_pct: total > 0 && scores.has(a.id) ? Math.round((scores.get(a.id)! / total) * 100) : null,
+      next: current.next === a.id,
+      share_pct: p.ready && total > 0 && p.target > 0 ? Math.round((p.target / total) * 100) : null,
+      // Runs at once Arjun aims for on it this hour.
+      target_runs: p.ready ? Math.round((p.target / 60) * 10) / 10 : 0,
+      // Percent of the week Arjun can still use by the reset, and what it leaves the owner: their
+      // expected use by then and the buffer.
+      spare_week_pct: round(p.spare_week),
+      owner_week_pct: round(p.owner_week),
+      keep_week_pct: round(p.keep_week),
+      spare_5h_pct: round(p.spare_5h),
+      // The owner's usual week, and how many days of readings it's learned from (0: still the guess).
+      owner_usual_week_pct: a.is_main || !m ? null : round(sumOver(m.owner, 0, 7 * 24 * 3600_000)),
+      learned_days: a.is_main || !m ? null : Math.floor(m.learned_days),
       running: a.running ?? 0,
       plan_tier: a.plan_tier,
       plan_size: a.plan_size,
@@ -419,12 +512,14 @@ export function setAccountEnabled(id: number, enabled: boolean): void {
 export function setAccountRole(id: number, role: AccountRow["role"]): void {
   mustGet(id);
   updateAccount(id, { role });
+  forgetLearned();
 }
 
 // null goes back to the size the login's tier implies.
 export function setAccountPlanSize(id: number, size: number | null): void {
   mustGet(id);
   updateAccount(id, { plan_size: size });
+  forgetLearned();
 }
 
 // For "try again" after fixing a login, and to clear a limit that was read wrongly.

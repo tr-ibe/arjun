@@ -11,10 +11,10 @@ export interface Settings {
   default_effort: string;
   default_priority: number;
   default_timeout_min: number;
-  // The main Claude accounts share every run until each has used this much (percent); then runs are
-  // spread over the fallback accounts.
-  switch_at_5h_pct: number;
-  switch_at_weekly_pct: number;
+  // How much of a fallback account Arjun leaves its owner (percent): of their week at the weekly reset,
+  // on top of what they're expected to use, and of their 5-hour window while they usually work.
+  keep_weekly_pct: number;
+  keep_5h_pct: number;
   // Slack alerts, posted as Arjun. No channel means no alerts.
   alert_channel: string;
   // The console's address, for links in alerts, e.g. https://arjun.example.com.
@@ -35,8 +35,8 @@ const DEFAULTS: Settings = {
   default_effort: "high",
   default_priority: 5,
   default_timeout_min: 30,
-  switch_at_5h_pct: 85,
-  switch_at_weekly_pct: 95,
+  keep_weekly_pct: 15,
+  keep_5h_pct: 10,
   alert_channel: "",
   public_url: "",
   alert_statuses: ["stuck", "error", "timeout"],
@@ -108,8 +108,8 @@ const validators: { [K in keyof Settings]: (v: unknown) => Settings[K] } = {
   default_effort: checkEffort,
   default_priority: (v) => checkInt("default_priority", v, 1, 10),
   default_timeout_min: (v) => checkInt("default_timeout_min", v, 1, 24 * 60),
-  switch_at_5h_pct: (v) => checkInt("switch_at_5h_pct", v, 1, 100),
-  switch_at_weekly_pct: (v) => checkInt("switch_at_weekly_pct", v, 1, 100),
+  keep_weekly_pct: (v) => checkInt("keep_weekly_pct", v, 0, 100),
+  keep_5h_pct: (v) => checkInt("keep_5h_pct", v, 0, 100),
   alert_channel: checkChannel,
   public_url: checkUrl,
   alert_statuses: checkAlertStatuses,

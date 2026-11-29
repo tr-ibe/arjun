@@ -181,8 +181,21 @@ db.exec(`
     PRIMARY KEY (channel, ts)
   );
 
+  -- Every usage reading of every account, so routing can learn how much a run uses and how each
+  -- fallback's owner uses their account through the week. Kept for LEARN_DAYS and a bit.
+  CREATE TABLE IF NOT EXISTS usage_readings (
+    account_id          INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    at                  TEXT NOT NULL,
+    five_hour_pct       REAL,
+    five_hour_resets_at TEXT,
+    seven_day_pct       REAL,
+    seven_day_resets_at TEXT
+  );
+
+  CREATE INDEX IF NOT EXISTS usage_readings_at ON usage_readings(at);
   CREATE INDEX IF NOT EXISTS runs_task ON runs(task_id);
   CREATE INDEX IF NOT EXISTS runs_status ON runs(status);
+  CREATE INDEX IF NOT EXISTS runs_started ON runs(started_at);
   CREATE INDEX IF NOT EXISTS tasks_type ON tasks(type);
 `);
 
