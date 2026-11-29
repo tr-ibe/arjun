@@ -74,7 +74,7 @@ export function SettingsPage() {
       <div className="page-head">
         <h1>Settings</h1>
       </div>
-      <Accounts thresholds={data.settings} />
+      <Accounts />
       <ArjunTools />
       <form className="card form" onSubmit={save}>
         <h2>Queue</h2>
@@ -94,33 +94,34 @@ export function SettingsPage() {
           />
         </Field>
 
-        <h2>Sharing runs between accounts</h2>
+        <h2>Leaving usage to the fallbacks' owners</h2>
         <p className="muted">
-          The main accounts share every new run until each has used this much. Then a main's remaining room is kept in
-          reserve, and once every main is past this point, new runs are shared between the fallback accounts. Runs are
-          shared the same way in both groups: more to an account whose room resets sooner (so it isn't lost), to bigger
-          plans, and to accounts with fewer runs going. An account using its week faster than an even pace gets less, and one with room left just before its weekly reset gets nearly every run until its 5-hour window is full.
-          The mains' reserve is used only when no fallback has room.
+          The main accounts are Arjun's own and are used to the last percent by their weekly reset. A fallback's owner
+          uses it too, so Arjun only takes what they won't need: it learns how much each owner uses their account,
+          hour by hour through the week, and leaves them that (and a third more) until their reset, plus the buffer
+          below. It takes the rest mostly when they don't work: evenings, nights and Sundays. In the last day before a
+          reset the buffer shrinks to nothing, so usage the owner can't use any more isn't lost. Runs never wait for
+          this: when nothing else has room, a run uses what's left to an owner.
         </p>
         <div className="row four">
-          <Field label="5-hour usage (%)" htmlFor="switch_at_5h_pct">
+          <Field label="Left at the weekly reset (%)" htmlFor="keep_weekly_pct">
             <input
-              id="switch_at_5h_pct"
+              id="keep_weekly_pct"
               type="number"
-              min={1}
+              min={0}
               max={100}
-              value={form.switch_at_5h_pct}
-              onChange={(e) => set("switch_at_5h_pct", Number(e.target.value))}
+              value={form.keep_weekly_pct}
+              onChange={(e) => set("keep_weekly_pct", Number(e.target.value))}
             />
           </Field>
-          <Field label="Weekly usage (%)" htmlFor="switch_at_weekly_pct">
+          <Field label="Left in the 5-hour window (%)" htmlFor="keep_5h_pct">
             <input
-              id="switch_at_weekly_pct"
+              id="keep_5h_pct"
               type="number"
-              min={1}
+              min={0}
               max={100}
-              value={form.switch_at_weekly_pct}
-              onChange={(e) => set("switch_at_weekly_pct", Number(e.target.value))}
+              value={form.keep_5h_pct}
+              onChange={(e) => set("keep_5h_pct", Number(e.target.value))}
             />
           </Field>
         </div>
@@ -273,7 +274,7 @@ export function SettingsPage() {
   );
 }
 
-function Accounts({ thresholds }: { thresholds: Settings }) {
+function Accounts() {
   const accounts = useReloadable(() => api<Account[]>("/api/accounts"), 15_000);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -301,8 +302,9 @@ function Accounts({ thresholds }: { thresholds: Settings }) {
         </button>
       </div>
       <p className="muted">
-        Each account is a <strong>main</strong> or a <strong>fallback</strong>: the mains share every run, and the
-        fallbacks take over once every main is past its switch-over point. To add an account, open the container's terminal
+        Each account is a <strong>main</strong> (Arjun's own, used up in full by its weekly reset) or a{" "}
+        <strong>fallback</strong> (someone's own account: Arjun uses what they won't, mostly while they don't work).
+        Every run goes to the account furthest behind its plan for this hour. To add an account, open the container's terminal
         and run <code>add-account &lt;name&gt;</code> (e.g. <code>add-account third</code>), then <code>/login</code> in
         the Claude that opens. It appears here within a minute as a fallback; change it to Main in its row. Run the same
         command to log an account in again. To remove one, turn it off, delete its folder (
@@ -340,11 +342,15 @@ function Accounts({ thresholds }: { thresholds: Settings }) {
                   <div className="sub mono">{a.config_dir}</div>
                 </td>
                 <td>
-                  <span className={`pill ${a.state === "Ready" ? "pill-done" : a.state === "In reserve" ? "pill-queued" : a.enabled ? "pill-limited" : "pill-cancelled"}`}>
+                  <span className={`pill ${a.state === "Ready" ? "pill-done" : a.state === "Left to owner" ? "pill-queued" : a.enabled ? "pill-limited" : "pill-cancelled"}`}>
                     {a.state}
                   </span>
                   {a.next && <div className="sub">Next run goes here</div>}
-                  {a.share_pct != null && <div className="sub">{a.share_pct}% of new runs</div>}
+                  {a.share_pct != null && (
+                    <div className="sub">
+                      {a.share_pct}% of new runs · aims for {a.target_runs} at once
+                    </div>
+                  )}
                   {a.limited_until && <div className="sub">Until {clock(a.limited_until)}</div>}
                   {a.login_error && <div className="sub">{a.login_error}</div>}
                   {a.login_ends_at && !a.login_error && (
@@ -353,14 +359,17 @@ function Accounts({ thresholds }: { thresholds: Settings }) {
                 </td>
                 <td>
                   {a.five_hour_limit ? (
-                    <Usage pct={a.five_hour_pct} resetsAt={a.five_hour_resets_at} switchAt={a.is_main ? thresholds.switch_at_5h_pct : undefined} />
+                    <Usage pct={a.five_hour_pct} resetsAt={a.five_hour_resets_at} ownerFrom={ownerFrom(a, a.five_hour_pct, a.spare_5h_pct)} />
                   ) : (
                     <span className="muted">No 5-hour limit</span>
                   )}
                 </td>
                 <td>
                   {a.weekly_limit ? (
-                    <Usage pct={a.seven_day_pct} resetsAt={a.seven_day_resets_at} switchAt={a.is_main ? thresholds.switch_at_weekly_pct : undefined} />
+                    <>
+                      <Usage pct={a.seven_day_pct} resetsAt={a.seven_day_resets_at} ownerFrom={ownerFrom(a, a.seven_day_pct, a.spare_week_pct)} />
+                      <WeekPlan a={a} />
+                    </>
                   ) : (
                     <span className="muted">No weekly limit</span>
                   )}
@@ -577,11 +586,38 @@ function planLabel(size: number): string {
   return PLANS.find((p) => p.size === size)?.label ?? `${size}× Pro`;
 }
 
-function Usage({ pct, resetsAt, switchAt }: { pct: number | null; resetsAt: string | null; switchAt?: number }) {
-  if (pct == null) return <span className="muted">–</span>;
-  const level = pct >= 100 ? "full" : switchAt != null && pct >= switchAt ? "high" : "";
+// Where a fallback's window turns into what's left to its owner: what's used plus what Arjun can still use.
+function ownerFrom(a: Account, pct: number | null, spare: number | null): number | undefined {
+  if (a.is_main || spare == null) return undefined;
+  return Math.max(0, Math.min(100, (pct ?? 0) + spare));
+}
+
+// What Arjun plans for the rest of an account's week.
+function WeekPlan({ a }: { a: Account }) {
+  if (a.spare_week_pct == null || !a.enabled) return null;
+  const spare = Math.max(0, a.spare_week_pct);
+  if (a.is_main) return <div className="sub">Arjun can use {spare}% more by the reset</div>;
+  const left = (a.owner_week_pct ?? 0) + (a.keep_week_pct ?? 0);
   return (
-    <div className="usage" title={switchAt != null ? `Runs go to the fallbacks from ${switchAt}%` : undefined}>
+    <>
+      <div className="sub">
+        Arjun can use {spare}% more · leaves {left}% to the owner
+      </div>
+      {a.owner_usual_week_pct != null && (
+        <div className="sub">
+          Owner usually uses {a.owner_usual_week_pct}% a week
+          {a.learned_days ? ` (learned from ${a.learned_days} day${a.learned_days === 1 ? "" : "s"})` : " (a guess until there are readings)"}
+        </div>
+      )}
+    </>
+  );
+}
+
+function Usage({ pct, resetsAt, ownerFrom }: { pct: number | null; resetsAt: string | null; ownerFrom?: number }) {
+  if (pct == null) return <span className="muted">–</span>;
+  const level = pct >= 100 ? "full" : ownerFrom != null && pct >= ownerFrom ? "high" : "";
+  return (
+    <div className="usage" title={ownerFrom != null ? `From ${Math.round(ownerFrom)}% it's left to the owner` : undefined}>
       <div className={`meter ${level}`}>
         <span style={{ width: `${Math.min(100, pct)}%` }} />
       </div>

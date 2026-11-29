@@ -7,6 +7,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, before, test } from "node:test";
+import Database from "better-sqlite3";
 
 const root = resolve(import.meta.dirname, "..");
 const tmp = mkdtempSync(join(tmpdir(), "arjun-accounts-"));
@@ -24,12 +25,15 @@ let cookie;
 const usage = {};
 const hits = {};
 const rateLimited = new Set();
-const LATER = new Date(Date.now() + 3 * 3600_000).toISOString();
+// The week resets in 5 days, so no account is in its last day before a reset.
+const WEEK_RESETS = new Date(Date.now() + 120 * 3600_000).toISOString();
 // weekly: false leaves the weekly window out, as for a plan with only the 5-hour limit (Enterprise).
-const setUsage = (name, fiveHour, resetsInHours = 3, { weekly = true } = {}) => {
+// week is the percent of the week used. 10% leaves any fallback spare, at any time of day; 90% leaves
+// it none (its owner's expected use and buffer are more than what's left).
+const setUsage = (name, fiveHour, resetsInHours = 3, { weekly = true, week = 10 } = {}) => {
   const resetsAt = new Date(Date.now() + resetsInHours * 3600_000).toISOString();
   usage[name] = { five_hour: { utilization: fiveHour, resets_at: resetsAt } };
-  if (weekly) usage[name].seven_day = { utilization: 10, resets_at: LATER };
+  if (weekly) usage[name].seven_day = { utilization: week, resets_at: WEEK_RESETS };
 };
 
 // endsAt is when the login itself ends (refreshTokenExpiresAt), about a month after signing in.
@@ -155,9 +159,21 @@ test("finds the main account and the logged-in folders, in that order, and reads
     accounts.map((a) => [a.role, a.is_default]),
     [["main", true], ["fallback", false], ["fallback", false]],
   );
-  // The plan comes from the login; no runs are being shared out while the one main has room.
-  assert.ok(accounts.every((a) => a.plan_size === 5 && a.plan_size_set === null && a.share_pct === null));
+  // The plan comes from the login. The main gets the biggest share of new runs: all its week is Arjun's,
+  // while each fallback keeps its owner's expected use (still the guess: 40% of a week) and a buffer.
+  assert.ok(accounts.every((a) => a.plan_size === 5 && a.plan_size_set === null));
   assert.ok(accounts.every((a) => a.state === "Ready"));
+  assert.ok(byName(accounts, "main").share_pct > byName(accounts, "second").share_pct);
+  assert.ok(Math.abs(accounts.reduce((sum, a) => sum + a.share_pct, 0) - 100) <= 2);
+  assert.equal(byName(accounts, "main").spare_week_pct, 90);
+  assert.equal(byName(accounts, "main").owner_usual_week_pct, null);
+  assert.equal(byName(accounts, "second").owner_usual_week_pct, 40);
+  assert.equal(byName(accounts, "second").learned_days, 0);
+  assert.equal(byName(accounts, "second").keep_week_pct, 15);
+  // Every reading is saved, to learn from.
+  const db = new Database(join(tmp, "data", "arjun.db"), { readonly: true });
+  assert.ok(db.prepare("SELECT COUNT(DISTINCT account_id) AS n FROM usage_readings").get().n >= 3);
+  db.close();
   // Extra accounts share the main account's sessions.
   assert.ok(lstatSync(join(accountsDir, "second", "projects")).isSymbolicLink());
   // Plugins and skills that claude.ai syncs stay with their own login.
@@ -172,28 +188,32 @@ test("API keys can't see accounts", async () => {
   assert.equal(res.status, 403);
 });
 
-test("runs on the main account while it's under the switch-over point", async () => {
+test("runs on the main account while it's behind its plan", async () => {
   const task = await runTask("hello");
   assert.equal(task.latest_run.account_name, "main");
 });
 
-test("past the switch-over point, the main is kept in reserve and runs are shared by room and reset time", async () => {
-  setUsage("main", 90);
-  // The same room left, but third's resets sooner, so it's used first though it's later in the order.
-  setUsage("second", 30, 4);
-  setUsage("third", 30, 1);
+test("once the main is at its plan, runs go to a fallback with spare, never one whose spare is left to its owner", async () => {
+  // main's 5-hour window is nearly full, so it can give little before it resets; third's week is
+  // mostly used, and what's left is its owner's.
+  setUsage("main", 99);
+  setUsage("second", 30);
+  setUsage("third", 30, 3, { week: 90 });
   let accounts = await check();
-  assert.equal(byName(accounts, "main").state, "In reserve");
-  assert.equal(byName(accounts, "main").share_pct, null);
-  assert.ok(byName(accounts, "third").share_pct > byName(accounts, "second").share_pct);
-  assert.equal(byName(accounts, "second").share_pct + byName(accounts, "third").share_pct, 100);
-  assert.equal((await runTask("hello")).latest_run.account_name, "third");
+  assert.equal(byName(accounts, "third").state, "Left to owner");
+  assert.equal(byName(accounts, "third").share_pct, null);
+  assert.ok(byName(accounts, "third").spare_week_pct < 0);
+  assert.equal(byName(accounts, "main").state, "Ready");
+  assert.ok(byName(accounts, "second").share_pct > byName(accounts, "main").share_pct);
+  assert.equal((await runTask("hello")).latest_run.account_name, "second");
+  assert.equal((await runTask("hello")).latest_run.account_name, "second");
 
-  // A bigger plan set in Settings tips it the other way.
+  // A plan size set in Settings is used, and a bigger plan gets a bigger target.
+  const before = byName(accounts, "second").target_runs;
   await call("PATCH", `/api/accounts/${byName(accounts, "second").id}`, { plan_size: 20 });
   accounts = (await call("GET", "/api/accounts")).data;
   assert.equal(byName(accounts, "second").plan_size, 20);
-  assert.equal((await runTask("hello")).latest_run.account_name, "second");
+  assert.ok(byName(accounts, "second").target_runs > before);
   await call("PATCH", `/api/accounts/${byName(accounts, "second").id}`, { plan_size: null });
   assert.equal(byName((await call("GET", "/api/accounts")).data, "second").plan_size, 5);
   assert.equal((await call("PATCH", `/api/accounts/${byName(accounts, "second").id}`, { plan_size: -1 })).status, 400);
@@ -201,15 +221,11 @@ test("past the switch-over point, the main is kept in reserve and runs are share
 
 test("an account whose usage has no weekly window has no weekly limit", async () => {
   setUsage("second", 30, 4, { weekly: false });
-  setUsage("third", 30, 4);
-  // Half its week used, with half the week to go.
-  usage.third.seven_day = { utilization: 50, resets_at: new Date(Date.now() + 84 * 3600_000).toISOString() };
   let accounts = await check();
   assert.equal(byName(accounts, "second").weekly_limit, false);
   assert.equal(byName(accounts, "second").seven_day_pct, null);
+  assert.equal(byName(accounts, "second").spare_week_pct, null);
   assert.equal(byName(accounts, "third").weekly_limit, true);
-  // With the same 5-hour room, it gets the bigger share: none of its room is saved for later in the week.
-  assert.ok(byName(accounts, "second").share_pct > byName(accounts, "third").share_pct);
   assert.equal((await runTask("hello")).latest_run.account_name, "second");
   setUsage("second", 30, 4);
   accounts = await check();
@@ -221,51 +237,44 @@ test("accounts can't be reordered", async () => {
   assert.equal((await call("POST", `/api/accounts/${byName(accounts, "third").id}/move`, { direction: "up" })).status, 404);
 });
 
-test("several accounts can be mains, sharing the runs until each is past the switch-over point", async () => {
+test("several accounts can be mains, each paced to its weekly reset ahead of the fallbacks", async () => {
+  setUsage("main", 10);
+  setUsage("third", 10);
   let accounts = await check();
   const second = byName(accounts, "second");
   assert.equal((await call("PATCH", `/api/accounts/${second.id}`, { role: "primary" })).status, 400);
   accounts = (await call("PATCH", `/api/accounts/${second.id}`, { role: "main" })).data;
   // The mains are listed first.
   assert.deepEqual(accounts.map((a) => [a.name, a.role]), [["main", "main"], ["second", "main"], ["third", "fallback"]]);
+  // As a main, all of second's week is Arjun's.
+  assert.equal(byName(accounts, "second").spare_week_pct, 90);
+  assert.equal(byName(accounts, "second").owner_usual_week_pct, null);
+  assert.ok(["main", "second"].includes((await runTask("hello")).latest_run.account_name));
 
-  // Both under the switch-over point: they share the runs, more to second, whose room resets sooner.
-  setUsage("main", 10, 3);
-  setUsage("second", 10, 1);
-  accounts = await check();
-  assert.ok(byName(accounts, "second").next);
-  assert.ok(byName(accounts, "second").share_pct > byName(accounts, "main").share_pct);
-  assert.equal(byName(accounts, "main").share_pct + byName(accounts, "second").share_pct, 100);
-  assert.equal(byName(accounts, "third").share_pct, null);
-  assert.equal((await runTask("hello")).latest_run.account_name, "second");
-
-  // second past it: main takes the runs, and second's room is kept in reserve.
-  setUsage("second", 90, 1);
-  accounts = await check();
-  assert.equal(byName(accounts, "second").state, "In reserve");
-  assert.equal((await runTask("hello")).latest_run.account_name, "main");
-
-  // Both past it: the fallback takes over.
-  setUsage("main", 90);
+  // Both mains' 5-hour windows nearly full: the fallback takes over.
+  setUsage("main", 99);
+  setUsage("second", 99);
   await check();
   assert.equal((await runTask("hello")).latest_run.account_name, "third");
 
   await call("PATCH", `/api/accounts/${second.id}`, { role: "fallback" });
-  setUsage("second", 30, 4);
+  setUsage("second", 30);
   accounts = await check();
   assert.deepEqual(accounts.map((a) => a.role), ["main", "fallback", "fallback"]);
 });
 
 test("a run that hits the limit continues the same session on another account", async () => {
-  // second now looks best, so the run starts there.
+  // second is the only fallback with spare and main is at its plan, so the run starts on second.
+  setUsage("main", 99);
   setUsage("second", 30, 1);
-  setUsage("third", 30, 4);
+  setUsage("third", 30, 4, { week: 90 });
   await check();
   const task = await runTask("FAKE_ONLY_IN=second FAKE_OUTCOME=limit", { attempts: 2 });
   const [limited, next] = task.runs;
   assert.equal(limited.status, "limited");
   assert.equal(limited.account_name, "second");
-  assert.equal(next.account_name, "third");
+  // main is over its plan but has spare, which comes before what's left to third's owner.
+  assert.equal(next.account_name, "main");
   assert.equal(next.session_id, limited.session_id);
   const args = JSON.parse(readFileSync(join(next.run_dir, "claude-args.json"), "utf8"));
   assert.ok(args.includes("--resume"));
@@ -275,8 +284,10 @@ test("a run that hits the limit continues the same session on another account", 
   assert.ok(second.limited_until);
 });
 
-test("a login that stopped working moves on, and falls back to an account past the switch-over point", async () => {
-  // main is at 90%, second is limited, so third is next; its login fails, and only main's reserve is left.
+test("a login that stopped working moves on to the next account", async () => {
+  // second is limited and main is at its plan, so third (with spare again) is next; its login fails.
+  setUsage("third", 30, 4);
+  await check();
   const task = await runTask("FAKE_ONLY_IN=third FAKE_OUTCOME=login", { attempts: 2 });
   const [failed, next] = task.runs;
   assert.equal(failed.status, "error");

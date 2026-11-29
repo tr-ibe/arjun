@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chooseAccount, detectLoginFailure, nextFreeAt, parseUsage, hasFiveHourLimit, hasWeeklyLimit, planSizeFromTier, poolScore, sharing } from "../dist/server/routing.js";
+import { chooseAccount, detectLoginFailure, nextFreeAt, parseUsage, hasFiveHourLimit, hasWeeklyLimit, plan, planSizeFromTier } from "../dist/server/routing.js";
+import { priorOwnerWeek } from "../dist/server/forecast.js";
 
+// Tuesday 27 Oct 2026, 3:30pm IST: a working hour.
 const NOW = Date.parse("2026-10-27T10:00:00Z");
-const inHours = (h) => new Date(NOW + h * 3600_000).toISOString();
+const NIGHT = Date.parse("2026-10-27T21:30:00Z"); // 3am IST
+const inHours = (h, from = NOW) => new Date(from + h * 3600_000).toISOString();
 const LATER = "2026-10-27T13:00:00.000Z";
 const EARLIER = "2026-10-27T09:00:00.000Z";
-const T = { switch_at_5h_pct: 85, switch_at_weekly_pct: 95 };
+const S = { keep_weekly_pct: 15, keep_5h_pct: 10 };
+const HOURS = 168;
 
 const account = (id, fields = {}) => ({
   id,
@@ -21,170 +25,157 @@ const account = (id, fields = {}) => ({
   five_hour_resets_at: null,
   seven_day_pct: null,
   seven_day_resets_at: null,
+  plan_size: 5,
+  running: 0,
+  recent_minutes: 0,
   ...fields,
 });
-const pick = (accounts) => chooseAccount(accounts, T, NOW)?.id ?? null;
 
-test("a single main takes every run while it's under the switch-over point", () => {
-  const low = { five_hour_pct: 40, five_hour_resets_at: LATER };
-  assert.equal(pick([account(1, low), account(2), account(3)]), 1);
-  // Wherever it is in the list or the order.
-  assert.equal(pick([account(2, { position: 1 }), account(3, { position: 2 }), account(1, { position: 3, ...low })]), 1);
-});
-
-test("past the switch-over point, runs go to the fallback whose room would reset sooner", () => {
-  const past = { five_hour_pct: 90, five_hour_resets_at: LATER };
-  // 60% left resetting in 30 minutes beats 80% left resetting in 4½ hours, whatever the order.
-  const soon = { five_hour_pct: 40, five_hour_resets_at: inHours(0.5) };
-  const late = { five_hour_pct: 20, five_hour_resets_at: inHours(4.5) };
-  assert.equal(pick([account(1, past), account(2, late), account(3, soon)]), 3);
-  assert.equal(pick([account(1, past), account(2, soon), account(3, late)]), 2);
-});
-
-test("a sliver left just before a reset doesn't beat a fresh account", () => {
-  // Accounts with a weekly limit: one without counts its room as free, and does take the run.
-  const past = { five_hour_pct: 90, five_hour_resets_at: LATER };
-  const week = { seven_day_pct: 50, seven_day_resets_at: inHours(84) };
-  const sliver = { five_hour_pct: 95, five_hour_resets_at: inHours(0.1), ...week };
-  assert.equal(pick([account(1, past), account(2, sliver), account(3, week)]), 3);
-});
-
-test("a bigger plan takes a bigger share", () => {
-  const past = { five_hour_pct: 90, five_hour_resets_at: LATER };
-  const same = { five_hour_pct: 50, five_hour_resets_at: LATER };
-  assert.equal(pick([account(1, past), account(2, { ...same, plan_size: 5 }), account(3, { ...same, plan_size: 20 })]), 3);
-  // Even with somewhat more used.
-  assert.equal(pick([account(1, past), account(2, { ...same, plan_size: 5 }), account(3, { five_hour_pct: 80, five_hour_resets_at: LATER, plan_size: 20 })]), 3);
-});
-
-test("runs already going count against an account, so a burst is spread in proportion to room", () => {
-  const past = { five_hour_pct: 90, five_hour_resets_at: LATER };
-  // Account 3 has twice account 2's room per hour.
-  const accounts = [account(1, past), account(2, { five_hour_pct: 60, five_hour_resets_at: LATER }), account(3, { five_hour_pct: 20, five_hour_resets_at: LATER })];
-  const got = { 2: 0, 3: 0 };
-  for (let i = 0; i < 9; i++) {
-    const id = pick(accounts);
-    got[id]++;
-    accounts.find((a) => a.id === id).running = (accounts.find((a) => a.id === id).running ?? 0) + 1;
+// What routing knows from the past: Arjun's work spread evenly over the week (a run going all the time),
+// and each fallback's owner on the typical office week unless a test says otherwise.
+function learned(owners = {}, { demand = 60, run_cost = 0.17 } = {}) {
+  const accounts = new Map();
+  for (let id = 1; id <= 9; id++) {
+    accounts.set(id, { owner: owners[id] ?? (id === 1 ? new Array(HOURS).fill(0) : priorOwnerWeek()), window_ratio: 10, learned_days: 14 });
   }
-  assert.deepEqual(got, { 2: 3, 3: 6 });
+  return { run_cost, run_cost_measured: true, accounts, demand: new Array(HOURS).fill(demand) };
+}
+const L = learned();
+const pick = (accounts, at = NOW, model = L) => chooseAccount(accounts, model, S, at)?.id ?? null;
+const planOf = (accounts, id, at = NOW, model = L) => plan(accounts, model, S, at).accounts.find((p) => p.id === id);
+const week = (pct, hours) => ({ seven_day_pct: pct, seven_day_resets_at: inHours(hours) });
+const five = (pct, hours) => ({ five_hour_pct: pct, five_hour_resets_at: inHours(hours) });
+
+test("a main account takes runs first while it's behind its plan", () => {
+  assert.equal(pick([account(2), account(1), account(3)]), 1);
+  assert.equal(plan([account(1), account(2)], L, S, NOW).reason, "behind plan");
 });
 
-test("an account using its week faster than an even pace is slowed down", () => {
-  const past = { five_hour_pct: 90, five_hour_resets_at: LATER };
-  const fiveHour = { five_hour_pct: 30, five_hour_resets_at: LATER };
-  // 90% of the week gone with 5 days still to go, against 50% gone with 3½ days to go.
-  const fast = { ...fiveHour, seven_day_pct: 90, seven_day_resets_at: inHours(120) };
-  const even = { ...fiveHour, seven_day_pct: 50, seven_day_resets_at: inHours(84) };
-  assert.equal(pick([account(1, past), account(2, fast), account(3, even)]), 3);
-  assert.ok(poolScore(account(2, fast), NOW) < poolScore(account(3, even), NOW) / 5);
+test("a main is paced to last until its weekly reset, so the fallbacks fill in once it's at its plan", () => {
+  // Half a Max week left with 6 days to go is about a quarter of a run at once. With a run going all
+  // the last half hour it's well over that, and the fallback takes the run.
+  const main = account(1, { ...week(50, 144), ...five(20, 3) });
+  assert.equal(pick([main, account(2, week(10, 100))]), 1);
+  const busy = { ...main, running: 1, recent_minutes: 30 };
+  assert.equal(pick([busy, account(2, week(10, 100))]), 2);
+  // The same half week left with a day to go is 6× the pace, and it's behind again.
+  assert.equal(pick([{ ...busy, ...week(50, 24), ...five(20, 3) }, account(2, week(10, 100))]), 1);
 });
 
-test("an account with no weekly limit (Enterprise) counts as a whole week to use in one 5-hour window", () => {
-  const past = { five_hour_pct: 90, five_hour_resets_at: LATER };
-  const fiveHour = { five_hour_pct: 30, five_hour_resets_at: LATER };
-  const enterprise = account(2, fiveHour);
-  const even = account(3, { ...fiveHour, seven_day_pct: 50, seven_day_resets_at: inHours(84) });
-  assert.equal(hasWeeklyLimit(enterprise), false);
-  assert.equal(hasWeeklyLimit(even), true);
-  // No reading at all isn't the same as no weekly limit.
-  assert.equal(hasWeeklyLimit(account(4)), true);
-  assert.equal(pick([account(1, past), even, enterprise]), 2);
-  // 168 hours squeezed into 5, against an account right on an even pace.
-  assert.ok(Math.abs(poolScore(enterprise, NOW) / poolScore(even, NOW) - 168 / 5) < 1e-9);
+test("a main's whole week is Arjun's, a fallback's is less its owner's expected use and the buffer", () => {
+  const accounts = [account(1, week(40, 84)), account(2, week(40, 84))];
+  const main = planOf(accounts, 1);
+  assert.equal(main.spare_week, 60);
+  assert.equal(main.owner_week, 0);
+  const fallback = planOf(accounts, 2);
+  // The typical owner uses 40% a week; 3½ days from Tuesday afternoon is a little over half of it.
+  assert.ok(fallback.owner_week > 25 && fallback.owner_week < 35, String(fallback.owner_week));
+  assert.equal(fallback.keep_week, 15);
+  assert.ok(Math.abs(fallback.spare_week - (60 - fallback.owner_week - 15)) < 1e-9);
 });
 
-test("an account with room left just before its weekly reset takes nearly every run, with no cap", () => {
-  // Arjun's fallbacks on 25 Nov at 10:10 PM: kushank had 32% of its week left with 2⅓ hours to its reset,
-  // and got only 28% of new runs while the pace was capped at 1.5×.
-  const fallbacks = [
-    account(2, { five_hour_pct: 12, five_hour_resets_at: inHours(3.32), seven_day_pct: 41, seven_day_resets_at: inHours(79.32) }),
-    account(3, { five_hour_pct: 34, five_hour_resets_at: inHours(1.48), seven_day_pct: 74, seven_day_resets_at: inHours(35.32), running: 1 }),
-    account(4, { five_hour_pct: 4, five_hour_resets_at: inHours(4.32), seven_day_pct: 79, seven_day_resets_at: inHours(21.32) }),
-    account(5, { five_hour_pct: 16, five_hour_resets_at: inHours(2.65), seven_day_pct: 68, seven_day_resets_at: inHours(2.32) }),
-    account(6, { five_hour_pct: 5, five_hour_resets_at: inHours(2.98), seven_day_pct: 6, seven_day_resets_at: inHours(162.32) }),
-  ];
-  const scores = fallbacks.map((a) => poolScore(a, NOW));
-  const total = scores.reduce((x, y) => x + y, 0);
-  assert.equal(pick([account(1, { five_hour_pct: 100, five_hour_resets_at: LATER }), ...fallbacks]), 5);
-  assert.ok(scores[3] / total > 0.8);
-  // Its 5-hour window still holds it back: once that's full it takes nothing.
-  assert.equal(poolScore({ ...fallbacks[3], five_hour_pct: 100 }, NOW), 0);
+test("a fallback whose spare is gone isn't used while another account has spare, even over its plan", () => {
+  const main = account(1, { ...week(50, 144), running: 3, recent_minutes: 90 });
+  const spent = account(2, week(70, 100)); // 30% left, its owner needs more than that by Saturday
+  assert.ok(planOf([main, spent], 2).spare_week < 0);
+  assert.equal(planOf([main, spent], 2).target, 0);
+  assert.equal(pick([main, spent]), 1);
+  assert.equal(plan([main, spent], L, S, NOW).reason, "over plan");
 });
 
-test("a main with no weekly limit hands runs to the fallbacks only on its 5-hour usage", () => {
-  assert.equal(pick([account(1, { five_hour_pct: 80, five_hour_resets_at: LATER }), account(2)]), 1);
-  assert.equal(pick([account(1, { five_hour_pct: 86, five_hour_resets_at: LATER }), account(2)]), 2);
+test("runs never wait while any account has room: with no spare anywhere, the one that hurts least takes it", () => {
+  const spent = account(2, week(70, 100));
+  const worse = account(3, week(85, 100));
+  const fullMain = account(1, week(100, 100));
+  assert.equal(pick([fullMain, worse, spent]), 2);
+  assert.equal(plan([fullMain, worse, spent], L, S, NOW).reason, "no spare");
+  // Only when nothing has room at all.
+  assert.equal(pick([fullMain, account(2, week(100, 50))]), null);
 });
 
-test("a main's room past the switch-over point is kept in reserve until the fallbacks are full", () => {
-  const past = { five_hour_pct: 90, five_hour_resets_at: LATER };
-  const nearlyFull = { five_hour_pct: 99, five_hour_resets_at: LATER };
-  const full = { five_hour_pct: 100, five_hour_resets_at: LATER };
-  assert.equal(pick([account(1, past), account(2, nearlyFull), account(3, full)]), 2);
-  assert.equal(pick([account(1, past), account(2, full), account(3, { limited_until: LATER })]), 1);
-  assert.equal(pick([account(1, full), account(2, full)]), null);
+test("a fallback is planned for the hours its owner doesn't work", () => {
+  // Two owners with the same week, one working Tuesday afternoons and one working Tuesday nights.
+  const afternoons = new Array(HOURS).fill(0.02);
+  const nights = new Array(HOURS).fill(0.02);
+  for (let d = 1; d <= 5; d++) for (let h = 10; h < 19; h++) afternoons[d * 24 + h] = 0.5;
+  for (let d = 1; d <= 5; d++) for (let h = 0; h < 6; h++) nights[d * 24 + h] = 0.5;
+  const model = learned({ 2: afternoons, 3: nights });
+  const accounts = [account(1, week(100, 100)), account(2, week(10, 100)), account(3, week(10, 100))];
+  // Now (Tuesday 3:30pm) the night worker's account takes the run; at 3am, the afternoon worker's.
+  assert.ok(planOf(accounts, 3, NOW, model).target > 3 * planOf(accounts, 2, NOW, model).target);
+  assert.equal(pick(accounts, NOW, model), 3);
+  const atNight = accounts.map((a) => ({ ...a, seven_day_resets_at: inHours(100, NIGHT) }));
+  assert.equal(pick(atNight, NIGHT, model), 2);
 });
 
-test("a limited main stays a main, so the fallbacks share the runs rather than filling in order", () => {
-  const best = { five_hour_pct: 10, five_hour_resets_at: inHours(1) };
-  assert.equal(pick([account(1, { limited_until: LATER }), account(2), account(3, best)]), 3);
+test("while the owner usually works, their usual 5-hour use and the buffer stay free in the window", () => {
+  const accounts = (at) => [account(1, week(100, 100)), account(2, { ...week(10, 100), five_hour_pct: 70, five_hour_resets_at: inHours(4, at) }), account(3, week(10, 100))];
+  // Tuesday afternoon: 70% of the window used leaves less than the owner usually needs.
+  assert.ok(planOf(accounts(NOW), 2).spare_5h < 0);
+  assert.equal(pick(accounts(NOW)), 3);
+  // At 3am, with the window resetting before the owner starts, the rest of it is Arjun's.
+  const night = planOf(accounts(NIGHT), 2, NIGHT);
+  assert.ok(night.spare_5h > 25, String(night.spare_5h));
 });
 
-test("with no main turned on and logged in, every run is shared between the fallbacks", () => {
-  const low = { five_hour_pct: 40, five_hour_resets_at: LATER };
-  const best = { five_hour_pct: 10, five_hour_resets_at: inHours(1) };
-  assert.equal(pick([account(1, { enabled: false }), account(2, low), account(3, best)]), 3);
-  assert.equal(pick([account(1, { login_error: "x" }), account(2, low), account(3, best)]), 3);
+test("in a fallback's last day before its reset, the buffer fades and its spare comes first", () => {
+  // At 3am, 10 hours before the fallback's reset.
+  const accounts = [account(1, { seven_day_pct: 10, seven_day_resets_at: inHours(100, NIGHT) }), account(2, { seven_day_pct: 60, seven_day_resets_at: inHours(10, NIGHT) })];
+  const p = planOf(accounts, 2, NIGHT);
+  assert.equal(p.tier, "first");
+  assert.ok(Math.abs(p.keep_week - (15 * 10) / 24) < 1e-9);
+  // What's left of its week, in 10 hours, is far more than the main's share of its 4 days.
+  assert.ok(p.target > 5 * planOf(accounts, 1, NIGHT).target);
+  assert.equal(pick(accounts, NIGHT), 2);
+  // Earlier in the week the same account is planned after the mains.
+  assert.equal(planOf([account(1), account(2, week(60, 30))], 2).tier, "fallback");
 });
 
-test("several mains share the runs by room, and the fallbacks get none while any main is under the switch-over point", () => {
-  const main = (id, fields) => account(id, { is_main: true, ...fields });
-  // 3 has the most room per hour, 2 next; 4 is a fresh fallback and isn't in the share.
+test("a burst is spread over the accounts by their targets, counting the runs going", () => {
+  // At 3am, when the owners are asleep and the fallbacks are planned for.
+  const at = (h) => inHours(h, NIGHT);
   const accounts = [
-    main(1, { five_hour_pct: 70, five_hour_resets_at: LATER }),
-    main(2, { five_hour_pct: 40, five_hour_resets_at: LATER }),
-    main(3, { five_hour_pct: 10, five_hour_resets_at: LATER }),
-    account(4),
+    account(1, { seven_day_pct: 40, seven_day_resets_at: at(60) }),
+    account(2, { seven_day_pct: 10, seven_day_resets_at: at(100) }),
+    account(3, { seven_day_pct: 30, seven_day_resets_at: at(100) }),
   ];
-  const now = sharing(accounts, T, NOW);
-  assert.equal(now.group, "main");
-  assert.deepEqual(now.accounts.map((a) => a.id), [3, 2, 1]);
-  // A burst is spread over all three, in proportion to their room.
-  const got = { 1: 0, 2: 0, 3: 0 };
-  for (let i = 0; i < 12; i++) {
-    const id = pick(accounts);
-    got[id]++;
-    const a = accounts.find((x) => x.id === id);
-    a.running = (a.running ?? 0) + 1;
+  const targets = plan(accounts, L, S, NIGHT).accounts.map((p) => p.target);
+  const total = targets.reduce((a, b) => a + b, 0);
+  const got = [0, 0, 0];
+  for (let i = 0; i < 30; i++) {
+    const id = chooseAccount(accounts, L, S, NIGHT).id;
+    got[id - 1]++;
+    accounts[id - 1].running++;
   }
-  assert.deepEqual(got, { 1: 2, 2: 4, 3: 6 });
+  // Each account's share of the runs is its share of the targets, to within a run or two.
+  for (let i = 0; i < 3; i++) assert.ok(Math.abs(got[i] - (30 * targets[i]) / total) <= 2, JSON.stringify({ got, targets }));
+  assert.ok(got.every((n) => n > 0));
 });
 
-test("a main past the switch-over point drops out of the share, and the fallbacks start once every main has", () => {
-  const main = (id, fields) => account(id, { is_main: true, ...fields });
-  const past = { five_hour_pct: 90, five_hour_resets_at: LATER };
-  const low = { five_hour_pct: 60, five_hour_resets_at: LATER };
-  assert.equal(pick([main(1, past), main(2, low), account(3)]), 2);
-  // Nor does a main waiting out a limit, or one that's off.
-  assert.equal(pick([main(1, low), main(2, { limited_until: LATER }), account(3)]), 1);
-  assert.equal(pick([main(1, { enabled: false }), main(2, low), account(3)]), 2);
-  const fallbacks = sharing([main(1, past), main(2, { five_hour_pct: 86, five_hour_resets_at: LATER }), account(3), account(4)], T, NOW);
-  assert.equal(fallbacks.group, "fallback");
-  assert.deepEqual(fallbacks.accounts.map((a) => a.id), [3, 4]);
+test("a bigger plan gets a bigger target", () => {
+  const accounts = [account(1, { ...week(40, 84), plan_size: 10 }), account(4, { ...week(40, 84), is_main: true, plan_size: 5 })];
+  assert.ok(Math.abs(planOf(accounts, 1).target / planOf(accounts, 4).target - 2) < 1e-9);
 });
 
-test("with every fallback full, the mains' reserves are shared by room", () => {
-  const main = (id, fields) => account(id, { is_main: true, ...fields });
-  const full = { five_hour_pct: 100, five_hour_resets_at: LATER };
-  const reserve = sharing([main(1, { five_hour_pct: 95, five_hour_resets_at: LATER }), main(2, { five_hour_pct: 88, five_hour_resets_at: LATER }), account(3, full)], T, NOW);
-  assert.equal(reserve.group, "reserve");
-  assert.deepEqual(reserve.accounts.map((a) => a.id), [2, 1]);
-  assert.deepEqual(sharing([main(1, full), main(2, full), account(3, full)], T, NOW).accounts, []);
+test("an account with no weekly limit (Enterprise) is held back only by its 5-hour window", () => {
+  const enterprise = account(2, five(30, 2));
+  assert.equal(hasWeeklyLimit(enterprise), false);
+  const p = planOf([account(1, week(100, 10)), enterprise], 2);
+  assert.equal(p.spare_week, null);
+  assert.ok(p.target > 0 && p.target < 10_000);
+});
+
+test("an Ultra account with no 5-hour limit is planned on its week alone", () => {
+  const ultra = account(1, { ...week(40, 84), plan_size: 10 });
+  assert.equal(hasFiveHourLimit(ultra), false);
+  assert.equal(hasWeeklyLimit(ultra), true);
+  assert.equal(planOf([ultra], 1).spare_5h, null);
+  // No reading yet: assume both limits.
+  assert.equal(hasFiveHourLimit(account(4)), true);
 });
 
 test("the weekly window counts too", () => {
-  assert.equal(pick([account(1, { seven_day_pct: 96, seven_day_resets_at: LATER }), account(2)]), 2);
+  assert.equal(pick([account(1, week(100, 3)), account(2)]), 2);
 });
 
 test("a reading whose window has reset no longer counts", () => {
@@ -192,17 +183,19 @@ test("a reading whose window has reset no longer counts", () => {
 });
 
 test("skips accounts that are off, limited, logged out or missing", () => {
-  const past = { five_hour_pct: 90, five_hour_resets_at: LATER };
-  assert.equal(pick([account(1, past), account(2, { enabled: false }), account(3)]), 3);
-  assert.equal(pick([account(1, past), account(2, { limited_until: LATER }), account(3)]), 3);
-  assert.equal(pick([account(1, past), account(2, { login_error: "Please run /login" }), account(3)]), 3);
-  assert.equal(pick([account(1, past), account(2, { folder_exists: false }), account(3)]), 3);
+  const full = week(100, 3);
+  assert.equal(pick([account(1, full), account(2, { enabled: false }), account(3)]), 3);
+  assert.equal(pick([account(1, full), account(2, { limited_until: LATER }), account(3)]), 3);
+  assert.equal(pick([account(1, full), account(2, { login_error: "Please run /login" }), account(3)]), 3);
+  assert.equal(pick([account(1, full), account(2, { folder_exists: false }), account(3)]), 3);
   // A limit that has passed doesn't.
   assert.equal(pick([account(1, { limited_until: EARLIER }), account(2)]), 1);
 });
 
 test("unknown usage counts as room", () => {
   assert.equal(pick([account(1)]), 1);
+  // Even for an account routing has learned nothing about.
+  assert.equal(chooseAccount([account(7)], { ...L, accounts: new Map() }, S, NOW)?.id, 7);
 });
 
 test("reads the plan size from the login's rate-limit tier", () => {
@@ -213,20 +206,6 @@ test("reads the plan size from the login's rate-limit tier", () => {
   assert.equal(planSizeFromTier("default_claude_max"), 5);
   assert.equal(planSizeFromTier("default_claude_ai"), 1);
   assert.equal(planSizeFromTier(null), null);
-});
-
-test("an Ultra account with no 5-hour limit is weighed on its week, at about twice a Max account", () => {
-  const ultra = account(2, { seven_day_pct: 0, seven_day_resets_at: inHours(168), plan_size: 10 });
-  const max = account(3, { five_hour_pct: 0, five_hour_resets_at: inHours(5), seven_day_pct: 0, seven_day_resets_at: inHours(168), plan_size: 5 });
-  assert.equal(hasFiveHourLimit(ultra), false);
-  assert.equal(hasWeeklyLimit(ultra), true);
-  assert.equal(hasFiveHourLimit(max), true);
-  // No reading yet: assume both limits.
-  assert.equal(hasFiveHourLimit(account(4)), true);
-  assert.equal(poolScore(ultra, NOW) / poolScore(max, NOW), 2);
-  // Well ahead of an even pace through its week, it gives way to a fresh Max account.
-  const ahead = { ...ultra, seven_day_pct: 80, seven_day_resets_at: inHours(120) };
-  assert.ok(poolScore(ahead, NOW) < poolScore(max, NOW));
 });
 
 test("says when the earliest account frees up", () => {

@@ -94,7 +94,7 @@ On the **API keys** page, create one key per caller (mytribe, trigger, agent0, â
 
 ## Claude accounts
 
-Each account is a main or a fallback. At the start `main` is the one main account, and every account you add is a fallback. The mains share every run until each has used 85% of its 5-hour window (or 95% of its week). Then the rest of a main's room is kept in reserve, and once every main is past that point, runs are shared between the fallbacks. In both groups runs go more to accounts whose room resets sooner, to bigger plans, and to ones with fewer runs going (the percentages are on the Settings page; see [Claude accounts](README.md#claude-accounts)). Arjun reads each account's plan from its login; if one is wrong, pick the right one in its **Plan** column. An account only provides usage: plugins, Slack and the mytribe CLI come from Arjun, so there's nothing else to set up per account.
+Each account is a main or a fallback. At the start `main` is the one main account, and every account you add is a fallback. A main is Arjun's own: Arjun paces it to use all of it by its weekly reset. A fallback is someone's own account: Arjun learns how much they use it through the week and only takes the rest, mostly while they don't work, leaving them a buffer (15% of their week and 10% of their 5-hour window by default, on the Settings page). Runs never wait while any account has room. See [Claude accounts](README.md#claude-accounts). Arjun reads each account's plan from its login; if one is wrong, pick the right one in its **Plan** column. An account only provides usage: plugins, Slack and the mytribe CLI come from Arjun, so there's nothing else to set up per account.
 
 ### Adding an account
 
@@ -110,7 +110,7 @@ The account appears in Settings â†’ Claude accounts as a fallback within a minut
 
 ### Making an account a main
 
-When one main account can't take the load, add another account as above and change it from **Fallback** to **Main** in its row on the Settings page. The mains then share the runs between them, and the fallbacks are used only once every main is past its switch-over point. Setting a main back to **Fallback** works the same way, and takes effect from the next run.
+When one main account can't take the load, add another account as above and change it from **Fallback** to **Main** in its row on the Settings page. Arjun then plans all of its week for Arjun too, instead of leaving part of it to an owner. Setting a main back to **Fallback** works the same way, and takes effect from the next run.
 
 ### Removing an account
 

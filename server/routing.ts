@@ -1,17 +1,38 @@
-// Which Claude account the next run goes to. Kept free of the database so it can be tested on its own.
+// Which Claude account the next run goes to. Kept free of the database so it can be tested, and
+// replayed against old data, on its own.
 //
-// Each account is a main or a fallback. The mains share every run between them until each reaches the
-// switch-over point. After that a main's remaining room is held in reserve, and once every main is
-// past it (or can't take runs), runs are spread over the fallbacks. Within each group, runs go by how
-// much room each account has and how soon that room would reset unused (see poolScore). The mains'
-// reserve is used only when no fallback has any room.
+// The main accounts are Arjun's own, so all of their usage is for Arjun and none of it should be left
+// at their weekly reset. The fallbacks belong to people who use them too, so Arjun takes what they
+// won't need, and takes it when they aren't working.
+//
+// 1. Spare usage. For each account, Arjun works out how much it can use before the weekly reset: what's
+//    left, less what the owner is expected to use by then (learned from past readings, see forecast.ts,
+//    with a third more for safety), less a buffer kept for them (keep_weekly_pct, shrinking to nothing
+//    over the last day, when the owner can't use it all anyway). A main account's spare is all that's
+//    left. The 5-hour window works the same way: if the owner usually works before it resets, their
+//    usual use in that time (doubled, since people work in bursts) and keep_5h_pct stay free.
+// 2. A plan for the rest of the week. Each account's spare is spread over the hours until its reset,
+//    in proportion to how much work Arjun usually has in each hour. A main leans toward the hours the
+//    fallbacks' owners are busy; a fallback leans toward the hours its owner isn't (evenings, nights,
+//    Sundays). The share for the current hour is the account's target, in run-minutes per hour, capped
+//    by what its 5-hour window can give before it resets.
+// 3. The next run goes to the account furthest behind its target over the last half hour, counting the
+//    runs going on it now: first the mains (and fallbacks in their last day before a reset, whose spare
+//    is otherwise lost), then the fallbacks. When every account is at its target, the one least over it
+//    takes the run. When no account has spare left, the run still goes ahead, on the account that
+//    hurts least: the one with the most room once its owner's expected use is set aside.
+//
+// Everything is worked out again for every run from the latest readings, so a wrong guess is put right
+// as the readings come in. A run only waits when no account has any room at all.
+
+import { defaultWindowRatio, HOUR_MS, hourOfWeek, sumOver, WEEK_HOURS, type Learned } from "./forecast.js";
 
 export interface AccountState {
   id: number;
   name: string;
-  // The order accounts were added in. Only breaks ties between equal scores.
+  // The order accounts were added in. Only breaks ties.
   position: number;
-  // A main account: one that takes runs before the fallbacks do.
+  // A main account: Arjun's own, used up in full.
   is_main?: boolean;
   enabled: boolean;
   folder_exists: boolean;
@@ -22,22 +43,37 @@ export interface AccountState {
   seven_day_pct: number | null;
   seven_day_resets_at: string | null;
   // How big the plan is, as a multiple of Pro's weekly usage (Max is 5, Ultra 10). Usage is a
-  // percentage, so this is what lets a bigger account take a bigger share.
+  // percentage, so this is what converts it to runs.
   plan_size?: number;
   // Runs going on the account now. Its usage reading doesn't show what they'll still use.
   running?: number;
+  // Minutes of runs on the account in the last half hour (RECENT_MS), including the runs going now.
+  recent_minutes?: number;
 }
 
-export interface Thresholds {
-  switch_at_5h_pct: number;
-  switch_at_weekly_pct: number;
+export interface RoutingSettings {
+  // Percent of a fallback's week kept for its owner at the weekly reset, on top of their expected use.
+  keep_weekly_pct: number;
+  // Percent of a fallback's 5-hour window kept free while its owner usually works.
+  keep_5h_pct: number;
 }
 
-const HOUR_MS = 3600_000;
-const WEEK_HOURS = 7 * 24;
-// The weekly pace of an account with no weekly limit: as if a whole week had to be used in one 5-hour
-// window. A constant, so accounts like it still share runs in proportion to their 5-hour room.
-const NO_WEEKLY_LIMIT_PACE = WEEK_HOURS / 5;
+// The window the next run looks back over, and the minutes each run going now (and the new one) is
+// expected to use from here. A typical run takes about 5 minutes.
+export const RECENT_MS = 30 * 60_000;
+const RUN_AHEAD_MIN = 3;
+// The owner's expected use counts this much more, in case they use more than usual.
+const OWNER_SAFETY = 1.3;
+// Their use over a 5-hour window counts double: people work in bursts.
+const OWNER_BURST = 2;
+// The buffer shrinks to nothing over this last stretch before a weekly reset.
+const KEEP_FADE_HOURS = 24;
+// In this last stretch before its reset, a fallback's spare is used first, like a main's.
+const LAST_STRETCH_HOURS = 24;
+// How much less a fallback is planned for in the hours its owner works hardest (0.2 = a fifth).
+const OWNER_BUSY_WEIGHT = 0.2;
+// A target for an account with no limit that holds it back: plenty.
+const UNLIMITED_TARGET = 10_000;
 
 // A reading only counts until its window resets.
 export function currentPct(pct: number | null, resetsAt: string | null, nowMs: number): number {
@@ -76,76 +112,148 @@ export function hasFiveHourLimit(a: AccountState): boolean {
   return !(a.seven_day_pct != null && a.five_hour_pct == null);
 }
 
-// Hours until a window resets, or `fresh` when no window is running (the next run starts one).
-function hoursLeft(resetsAt: string | null, nowMs: number, fresh: number): number {
+// When a window resets: its reading's reset, or, when no window is running, one full window from now
+// (the next run starts one).
+function resetAt(resetsAt: string | null, nowMs: number, fullMs: number): number {
   const at = resetsAt ? Date.parse(resetsAt) : NaN;
-  return at > nowMs ? (at - nowMs) / HOUR_MS : fresh;
+  return at > nowMs ? at : nowMs + fullMs;
 }
 
-// How strongly an account should get the next run, against the others in its group. Higher is better.
-//
-// - The 5-hour room it has left, per hour until that room resets: room that resets soon is lost if
-//   it isn't used, so 60% left with 30 minutes to go beats 80% left with 4½ hours. Anything under an
-//   hour counts as an hour, so an account about to reset with a sliver left doesn't win on the sliver.
-//   An account with no 5-hour limit counts as having a fresh window, so only its week holds it back.
-// - Times the plan size, so an Ultra account takes about twice what a Max one does: its week is 10×
-//   Pro's against Max's 5×.
-// - Times how its week is going against an even pace: an account using its week faster than that is
-//   slowed down so it doesn't run out days before the weekly reset, and one with room left near its
-//   reset gets as much more as it needs to use that room up, with no cap: 32% of a week left 2 hours
-//   before the reset is 27× an even pace, and every run it doesn't take there is room lost. An account
-//   with no weekly limit gets 33.6× (NO_WEEKLY_LIMIT_PACE): none of its room is worth saving for
-//   later in the week.
-// - Divided by one more than the runs already on it. Readings lag the runs, so without this a burst
-//   of runs would all land on whichever account looked best a minute ago. Picking the highest score
-//   each time gives each account a share of the runs in proportion to its score.
-export function poolScore(a: AccountState, nowMs: number): number {
-  const fiveLeft = 100 - currentPct(a.five_hour_pct, a.five_hour_resets_at, nowMs);
-  const fiveRate = fiveLeft / Math.max(1, hoursLeft(a.five_hour_resets_at, nowMs, 5));
-  let pace = NO_WEEKLY_LIMIT_PACE;
-  if (hasWeeklyLimit(a)) {
-    const weekLeft = 100 - currentPct(a.seven_day_pct, a.seven_day_resets_at, nowMs);
-    const weekRate = weekLeft / Math.max(1, hoursLeft(a.seven_day_resets_at, nowMs, WEEK_HOURS));
-    pace = weekRate / (100 / WEEK_HOURS);
+export type Tier = "first" | "fallback";
+
+export interface AccountPlan {
+  id: number;
+  // Can take a run now: usable, not limited, and with room in both windows.
+  ready: boolean;
+  // Which group it's planned in: "first" for the mains and fallbacks in their last day before a reset.
+  tier: Tier;
+  // Percent of the week Arjun can still use before the weekly reset, and what it keeps for the owner:
+  // their expected use and the buffer. Null without a weekly limit.
+  spare_week: number | null;
+  owner_week: number;
+  keep_week: number;
+  // The same for the current 5-hour window (null without a 5-hour limit).
+  spare_5h: number | null;
+  // Run-minutes per hour Arjun aims to use on it now.
+  target: number;
+  // How far it is through its target over the last half hour, counting the next run (1 = on target).
+  load: number;
+}
+
+export interface Plan {
+  accounts: AccountPlan[];
+  // The account the next run goes to, or null when none has room.
+  next: number | null;
+  // How the next account was chosen.
+  reason: "behind plan" | "over plan" | "no spare" | null;
+}
+
+// How busy each fallback's owner is in each hour of the week, from 0 (never) to 1 (their busiest hour).
+function activity(owner: number[]): number[] {
+  const max = Math.max(...owner);
+  return max > 0 ? owner.map((v) => v / max) : owner.map(() => 0);
+}
+
+export function plan<T extends AccountState>(accounts: T[], learned: Learned, s: RoutingSettings, nowMs = Date.now()): Plan {
+  const k = learned.run_cost;
+  const mean = learned.demand.reduce((x, v) => x + v, 0) / WEEK_HOURS;
+  // A little everywhere, so an hour that happened to be quiet still gets some of the plan.
+  const work = learned.demand.map((v) => v + 0.05 * mean + 1);
+  const zeros = new Array(WEEK_HOURS).fill(0);
+  const model = (a: T) => learned.accounts.get(a.id) ?? { owner: zeros, window_ratio: defaultWindowRatio(a.plan_size ?? 1), learned_days: 0 };
+
+  // How busy the owners are in each hour, all fallbacks together, by plan size.
+  const fallbacks = accounts.filter((a) => !a.is_main && usable(a));
+  const totalSize = fallbacks.reduce((x, a) => x + (a.plan_size ?? 1), 0);
+  const busy = new Array(WEEK_HOURS).fill(0);
+  for (const a of fallbacks) {
+    const act = activity(model(a).owner);
+    for (let h = 0; h < WEEK_HOURS; h++) busy[h] += (act[h] * (a.plan_size ?? 1)) / totalSize;
   }
-  return (Math.max(0, fiveRate) * (a.plan_size ?? 1) * Math.max(0, pace)) / (1 + (a.running ?? 0));
+
+  const plans: AccountPlan[] = accounts.map((a) => {
+    const size = a.plan_size ?? 1;
+    const m = model(a);
+    const owner = a.is_main ? zeros : m.owner;
+    // Run-minutes per percent of the week and of the 5-hour window.
+    const perWeekPct = size / k;
+    const perFivePct = size / (k * m.window_ratio);
+
+    const weekEnd = resetAt(a.seven_day_resets_at, nowMs, 7 * 24 * HOUR_MS);
+    const ownerWeek = a.is_main ? 0 : OWNER_SAFETY * sumOver(owner, nowMs, weekEnd);
+    const keepWeek = a.is_main ? 0 : s.keep_weekly_pct * Math.min(1, (weekEnd - nowMs) / HOUR_MS / KEEP_FADE_HOURS);
+    const spareWeek = hasWeeklyLimit(a)
+      ? 100 - currentPct(a.seven_day_pct, a.seven_day_resets_at, nowMs) - ownerWeek - keepWeek
+      : null;
+
+    const fiveEnd = Math.min(resetAt(a.five_hour_resets_at, nowMs, 5 * HOUR_MS), weekEnd);
+    const ownerFive = a.is_main ? 0 : OWNER_BURST * m.window_ratio * sumOver(owner, nowMs, fiveEnd);
+    // The buffer only while the owner is expected to work before the window resets (1% of the window).
+    const keepFive = !a.is_main && ownerFive >= 1 ? s.keep_5h_pct : 0;
+    const spareFive = hasFiveHourLimit(a)
+      ? 100 - currentPct(a.five_hour_pct, a.five_hour_resets_at, nowMs) - ownerFive - keepFive
+      : null;
+
+    // The weekly spare, spread over the hours to the reset by how much work Arjun has in each and,
+    // for a fallback, by how free its owner is then.
+    const act = activity(owner);
+    const weight = a.is_main
+      ? work.map((w, h) => w * (1 + busy[h]))
+      : work.map((w, h) => w * (OWNER_BUSY_WEIGHT + (1 - OWNER_BUSY_WEIGHT) * (1 - act[h])));
+    const weekTarget =
+      spareWeek == null
+        ? UNLIMITED_TARGET
+        : (Math.max(0, spareWeek) * perWeekPct * weight[hourOfWeek(nowMs)]) / Math.max(1e-9, sumOver(weight, nowMs, weekEnd));
+    // What the 5-hour window can give per hour until it resets (at least half an hour's worth, so a
+    // window about to reset isn't read as endless room).
+    const fiveTarget =
+      spareFive == null ? UNLIMITED_TARGET : (Math.max(0, spareFive) * perFivePct) / Math.max(0.5, (fiveEnd - nowMs) / HOUR_MS);
+    const target = Math.min(weekTarget, fiveTarget);
+
+    const ready = canRun(a, nowMs) && hasRoom(a, nowMs);
+    const used = (a.recent_minutes ?? 0) + ((a.running ?? 0) + 1) * RUN_AHEAD_MIN;
+    const planned = (target * RECENT_MS) / HOUR_MS;
+    const lastStretch = !a.is_main && spareWeek != null && spareWeek > 0 && weekEnd - nowMs <= LAST_STRETCH_HOURS * HOUR_MS;
+    return {
+      id: a.id,
+      ready,
+      tier: a.is_main || lastStretch ? "first" : "fallback",
+      spare_week: spareWeek,
+      owner_week: ownerWeek,
+      keep_week: keepWeek,
+      spare_5h: spareFive,
+      target,
+      load: planned > 0 ? used / planned : Infinity,
+    };
+  });
+
+  const position = new Map(accounts.map((a) => [a.id, a.position]));
+  const least = (list: AccountPlan[], key: (p: AccountPlan) => number) =>
+    list.sort((x, y) => key(x) - key(y) || position.get(x.id)! - position.get(y.id)!)[0] ?? null;
+  const ready = plans.filter((p) => p.ready);
+  const planned = ready.filter((p) => p.target > 0);
+  let next: AccountPlan | null = null;
+  let reason: Plan["reason"] = null;
+  for (const tier of ["first", "fallback"] as Tier[]) {
+    next = least(planned.filter((p) => p.tier === tier && p.load <= 1), (p) => p.load);
+    if (next) {
+      reason = "behind plan";
+      break;
+    }
+  }
+  if (!next && (next = least([...planned], (p) => p.load))) reason = "over plan";
+  if (!next) {
+    // Nothing has spare: the account with the most room once its owner's expected use is set aside.
+    const ratio = (p: AccountPlan) => model(accounts.find((a) => a.id === p.id)!).window_ratio;
+    const room = (p: AccountPlan) => Math.min(p.spare_week ?? Infinity, p.spare_5h == null ? Infinity : p.spare_5h / ratio(p));
+    if ((next = least([...ready], (p) => -room(p)))) reason = "no spare";
+  }
+  return { accounts: plans, next: next?.id ?? null, reason };
 }
 
-// Best first by poolScore; the order accounts were added in breaks ties.
-function byScore<T extends AccountState>(accounts: T[], nowMs: number): T[] {
-  return accounts
-    .map((a) => ({ a, score: poolScore(a, nowMs) }))
-    .sort((x, y) => y.score - x.score || x.a.position - y.a.position)
-    .map((x) => x.a);
-}
-
-export function underSwitchOver(a: AccountState, t: Thresholds, nowMs: number): boolean {
-  return (
-    currentPct(a.five_hour_pct, a.five_hour_resets_at, nowMs) < t.switch_at_5h_pct &&
-    currentPct(a.seven_day_pct, a.seven_day_resets_at, nowMs) < t.switch_at_weekly_pct
-  );
-}
-
-export type Group = "main" | "fallback" | "reserve";
-
-// The accounts new runs are shared between right now, best first, and which group they are:
-// - "main": the mains that can run and are under the switch-over point.
-// - "fallback": when no main is, the fallbacks with room. With no main turned on and logged in, this
-//   is every run.
-// - "reserve": when no fallback has room either, the mains' room past the switch-over point.
-// Empty when no account can take a run. A main waiting out a limit is skipped, but it stays a main, so
-// its reserve isn't touched before the fallbacks are full.
-export function sharing<T extends AccountState>(accounts: T[], t: Thresholds, nowMs = Date.now()): { group: Group; accounts: T[] } {
-  const ready = accounts.filter((a) => canRun(a, nowMs) && hasRoom(a, nowMs));
-  const mains = ready.filter((a) => a.is_main && underSwitchOver(a, t, nowMs));
-  if (mains.length) return { group: "main", accounts: byScore(mains, nowMs) };
-  const fallbacks = ready.filter((a) => !a.is_main);
-  if (fallbacks.length) return { group: "fallback", accounts: byScore(fallbacks, nowMs) };
-  return { group: "reserve", accounts: byScore(ready, nowMs) };
-}
-
-export function chooseAccount<T extends AccountState>(accounts: T[], t: Thresholds, nowMs = Date.now()): T | null {
-  return sharing(accounts, t, nowMs).accounts[0] ?? null;
+export function chooseAccount<T extends AccountState>(accounts: T[], learned: Learned, s: RoutingSettings, nowMs = Date.now()): T | null {
+  const id = plan(accounts, learned, s, nowMs).next;
+  return accounts.find((a) => a.id === id) ?? null;
 }
 
 // Plan size from the rate-limit tier Claude Code saves with the login, e.g. "default_claude_max_5x".

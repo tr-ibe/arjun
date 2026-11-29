@@ -91,8 +91,8 @@ export interface Settings {
   default_effort: string;
   default_priority: number;
   default_timeout_min: number;
-  switch_at_5h_pct: number;
-  switch_at_weekly_pct: number;
+  keep_weekly_pct: number;
+  keep_5h_pct: number;
   alert_channel: string;
   public_url: string;
   alert_statuses: string[];
@@ -114,8 +114,20 @@ export interface Account {
   folder_exists: boolean;
   state: string;
   next: boolean;
-  // The share of new runs it gets while runs are being shared out, or null when it isn't in the share.
+  // Its share of new runs this hour, in proportion to its plan, or null when it has none.
   share_pct: number | null;
+  // Runs at once Arjun aims for on it this hour.
+  target_runs: number;
+  // Percent of the week (and of the 5-hour window) Arjun can still use, less than 0 when it's into
+  // what's left to the owner. Null without that limit.
+  spare_week_pct: number | null;
+  spare_5h_pct: number | null;
+  // What a fallback leaves its owner by the weekly reset: their expected use, and the buffer.
+  owner_week_pct: number;
+  keep_week_pct: number;
+  // A fallback owner's usual week, and the days of readings it's learned from (0: still a guess).
+  owner_usual_week_pct: number | null;
+  learned_days: number | null;
   running: number;
   plan_tier: string | null;
   plan_size: number;
