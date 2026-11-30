@@ -34,3 +34,9 @@ test("falls back to 30 minutes when the reset time is unreadable", () => {
   const r = detectUsageLimit("Usage limit reached. Try again later.", NOW);
   assert.equal(r?.resetsAt.toISOString(), "2026-10-15T10:30:00.000Z");
 });
+
+test("reads the 5-hour limit message from 30 Nov 2026", () => {
+  const r = detectUsageLimit("You've hit your 5-hour limit · resets 2:30pm (UTC) · out of usage credits", NOW);
+  assert.equal(r?.resetsAt.toISOString(), "2026-10-15T14:31:00.000Z");
+  assert.ok(detectUsageLimit("You've hit your weekly limit · resets Dec 4, 9:30am (Asia/Kolkata)", NOW));
+});

@@ -3,8 +3,9 @@
 //   "Claude AI usage limit reached|1760540400"
 //   "5-hour limit reached ∙ resets 3pm"
 //   "You've hit your limit · resets Oct 20, 3pm (Asia/Kolkata)"
+//   "You've hit your 5-hour limit · resets 2:30pm (UTC) · out of usage credits" (since 30 Nov 2026)
 
-const LIMIT_RE = /usage limit|limit reached|hit your (usage )?limit|limit will reset/i;
+const LIMIT_RE = /usage limit|limit reached|hit your [\w -]{0,20}limit|limit will reset|out of usage credits/i;
 const EPOCH_RE = /limit reached\|(\d{10})/i;
 const RESETS_RE =
   /resets?\s+(?:at\s+)?(?:([A-Z][a-z]{2})\s+(\d{1,2}),?\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*\(([^)]+)\))?/i;

@@ -20,7 +20,11 @@
 //    runs going on it now: first the mains (and fallbacks in their last day before a reset, whose spare
 //    is otherwise lost), then the fallbacks. When every account is at its target, the one least over it
 //    takes the run. When no account has spare left, the run still goes ahead, on the account that
-//    hurts least: the one with the most room once its owner's expected use is set aside.
+//    hurts least: the one with the most room once its owner's expected use is set aside, and what
+//    Arjun used on it in the last half hour, so runs spread out instead of piling onto one account.
+//    Throughout, a new run only goes where both windows have room for the runs already on it and one
+//    more (RUN_RESERVE_MIN each), so they can finish before a limit; only when no account has that much
+//    room does it go to the one with the most.
 //
 // Everything is worked out again for every run from the latest readings, so a wrong guess is put right
 // as the readings come in. A run only waits when no account has any room at all.
@@ -62,6 +66,10 @@ export interface RoutingSettings {
 // expected to use from here. A typical run takes about 5 minutes.
 export const RECENT_MS = 30 * 60_000;
 const RUN_AHEAD_MIN = 3;
+// What each run going on an account (and the new one) may still use, in run-minutes, when checking
+// that a window has room for one more: a new run only goes where the runs already there can finish
+// without hitting the limit, unless no account has that much room.
+const RUN_RESERVE_MIN = 8;
 // The owner's expected use counts this much more, in case they use more than usual.
 const OWNER_SAFETY = 1.3;
 // Their use over a 5-hour window counts double: people work in bursts.
@@ -125,6 +133,8 @@ export interface AccountPlan {
   id: number;
   // Can take a run now: usable, not limited, and with room in both windows.
   ready: boolean;
+  // Ready, with room left in both windows for the runs going on it and one more.
+  headroom: boolean;
   // Which group it's planned in: "first" for the mains and fallbacks in their last day before a reset.
   tier: Tier;
   // Percent of the week Arjun can still use before the weekly reset, and what it keeps for the owner:
@@ -211,12 +221,18 @@ export function plan<T extends AccountState>(accounts: T[], learned: Learned, s:
     const target = Math.min(weekTarget, fiveTarget);
 
     const ready = canRun(a, nowMs) && hasRoom(a, nowMs);
+    const reserve = ((a.running ?? 0) + 1) * RUN_RESERVE_MIN;
+    const headroom =
+      ready &&
+      (!hasFiveHourLimit(a) || currentPct(a.five_hour_pct, a.five_hour_resets_at, nowMs) + reserve / perFivePct < 100) &&
+      (!hasWeeklyLimit(a) || currentPct(a.seven_day_pct, a.seven_day_resets_at, nowMs) + reserve / perWeekPct < 100);
     const used = (a.recent_minutes ?? 0) + ((a.running ?? 0) + 1) * RUN_AHEAD_MIN;
     const planned = (target * RECENT_MS) / HOUR_MS;
     const lastStretch = !a.is_main && spareWeek != null && spareWeek > 0 && weekEnd - nowMs <= LAST_STRETCH_HOURS * HOUR_MS;
     return {
       id: a.id,
       ready,
+      headroom,
       tier: a.is_main || lastStretch ? "first" : "fallback",
       spare_week: spareWeek,
       owner_week: ownerWeek,
@@ -230,7 +246,7 @@ export function plan<T extends AccountState>(accounts: T[], learned: Learned, s:
   const position = new Map(accounts.map((a) => [a.id, a.position]));
   const least = (list: AccountPlan[], key: (p: AccountPlan) => number) =>
     list.sort((x, y) => key(x) - key(y) || position.get(x.id)! - position.get(y.id)!)[0] ?? null;
-  const ready = plans.filter((p) => p.ready);
+  const ready = plans.filter((p) => p.headroom);
   const planned = ready.filter((p) => p.target > 0);
   let next: AccountPlan | null = null;
   let reason: Plan["reason"] = null;
@@ -245,8 +261,17 @@ export function plan<T extends AccountState>(accounts: T[], learned: Learned, s:
   if (!next) {
     // Nothing has spare: the account with the most room once its owner's expected use is set aside.
     const ratio = (p: AccountPlan) => model(accounts.find((a) => a.id === p.id)!).window_ratio;
-    const room = (p: AccountPlan) => Math.min(p.spare_week ?? Infinity, p.spare_5h == null ? Infinity : p.spare_5h / ratio(p));
+    // Less what Arjun used on it in the last half hour and the runs going on it, which the readings
+    // may not show yet, so runs spread over the accounts instead of piling onto one.
+    const recent = (p: AccountPlan) => {
+      const a = accounts.find((x) => x.id === p.id)!;
+      return (((a.recent_minutes ?? 0) + (a.running ?? 0) * RUN_AHEAD_MIN) * k) / (a.plan_size ?? 1);
+    };
+    const room = (p: AccountPlan) =>
+      Math.min(p.spare_week ?? Infinity, p.spare_5h == null ? Infinity : p.spare_5h / ratio(p)) - recent(p);
     if ((next = least([...ready], (p) => -room(p)))) reason = "no spare";
+    // No account has room for one more run on top of the ones going: the most room anyway.
+    else if ((next = least(plans.filter((p) => p.ready), (p) => -room(p)))) reason = "no spare";
   }
   return { accounts: plans, next: next?.id ?? null, reason };
 }
