@@ -182,7 +182,7 @@ test("shows who the mytribe CLI is signed in as, and when the sign-in has ended"
   rmSync(signedOut);
 });
 
-test("every run gets Slack's MCP server as Arjun, in place of the account's claude.ai connector", async () => {
+test("every run gets Slack's MCP server as Arjun, and nothing from the account it runs on", async () => {
   const { slack } = (await call("GET", "/api/tools")).data;
   assert.deepEqual([slack.configured, slack.user, slack.team, slack.error], [true, "arjun303", "mytribe", null]);
 
@@ -192,7 +192,9 @@ test("every run gets Slack's MCP server as Arjun, in place of the account's clau
   assert.match(mcp.mcpServers.slack.url, /\/mcp$/);
   assert.equal(mcp.mcpServers.slack.headers.Authorization, "Bearer ${ARJUN_SLACK_TOKEN}");
   assert.ok(!args.join(" ").includes("xoxp-arjun"));
-  assert.deepEqual(JSON.parse(args[args.indexOf("--settings") + 1]).permissions.deny, ["mcp__claude_ai_Slack"]);
+  assert.ok(args.includes("--strict-mcp-config"), "only Arjun's MCP servers, not the account's connectors");
+  assert.equal(args[args.indexOf("--setting-sources") + 1], "project,local");
+  assert.deepEqual(JSON.parse(args[args.indexOf("--settings") + 1]), { cleanupPeriodDays: 60 });
   assert.deepEqual(JSON.parse(readFileSync(join(run.run_dir, "claude-env.json"), "utf8")), ["ARJUN_SLACK_TOKEN"]);
 });
 

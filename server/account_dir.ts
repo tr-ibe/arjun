@@ -47,6 +47,8 @@ export function prepareAccountDir(dir: string, mainDir: string): void {
 // Arjun removes a run's files itself once the run has been idle for a week (session_cleanup.ts); this
 // 60 only covers anything else in the folder. Every account needs it: they all clean up the shared
 // projects folder.
+export const CLEANUP_PERIOD_DAYS = 60;
+
 export function ensureCleanupPeriod(dir: string): void {
   const file = join(dir, "settings.json");
   let settings: Record<string, unknown> = {};
@@ -58,7 +60,7 @@ export function ensureCleanupPeriod(dir: string): void {
     }
   }
   if (settings.cleanupPeriodDays !== undefined) return;
-  settings.cleanupPeriodDays = 60;
+  settings.cleanupPeriodDays = CLEANUP_PERIOD_DAYS;
   mkdirSync(dir, { recursive: true });
   writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
 }

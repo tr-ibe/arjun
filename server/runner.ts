@@ -11,6 +11,7 @@ import { continuePrompt, firstPrompt, LOGIN_FAILED_MESSAGE, RESTART_MESSAGE, USA
 import { detectLoginFailure } from "./routing.js";
 import { findSessionFile } from "./timeline.js";
 import { runTools } from "./tools.js";
+import { CLEANUP_PERIOD_DAYS } from "./account_dir.js";
 
 const TAIL_CHARS = 16_000;
 const KILL_GRACE_MS = 5_000;
@@ -78,11 +79,11 @@ export function startRun(run: RunRow, account: { id: number; config_dir: string 
   // Plugins and MCP servers from Arjun, the same on every account.
   const tools = runTools();
   args.push(...tools.args);
-  const settings: Record<string, unknown> = {};
-  if (tools.deny.length) settings.permissions = { deny: tools.deny };
+  // The account's settings.json isn't read (tools.ts), so what Arjun needs from settings comes from here.
+  const settings: Record<string, unknown> = { cleanupPeriodDays: CLEANUP_PERIOD_DAYS };
   // Work asked for on Slack is read-only apart from pull requests, and this hook enforces it.
   if (task.source === "slack") settings.hooks = slackGuardHooks();
-  if (Object.keys(settings).length) args.push("--settings", JSON.stringify(settings));
+  args.push("--settings", JSON.stringify(settings));
 
   mkdirSync(runDir, { recursive: true });
 

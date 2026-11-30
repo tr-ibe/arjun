@@ -89,22 +89,25 @@ async function checkSlack(): Promise<void> {
   }
 }
 
-// What a run gets from Arjun when Claude starts. Tokens go in the environment, which the MCP config
-// refers to, so they never show up in a command line. `deny` hides the claude.ai connectors that
-// Arjun's own servers replace.
-export function runTools(): { args: string[]; env: Record<string, string>; deny: string[] } {
-  const args: string[] = [];
-  const env: Record<string, string> = {};
-  const deny: string[] = [];
+// What a run gets from Arjun when Claude starts, and nothing else. The Claude account only lends its
+// login and usage: its claude.ai connectors, the MCP servers in its .claude.json, its settings.json
+// and the plugins and skills claude.ai syncs to it are all left out, so a run gets the same things on
+// every account, and never sees someone's own Gmail or Drive on their fallback account.
+// --strict-mcp-config keeps only the servers in --mcp-config (the claude.ai connectors too, and the
+// environment variable is a second lock on those). --setting-sources leaves out the account's
+// settings.json, and with it the plugins it switches on and its CLAUDE.md. Tokens go in the
+// environment, which the MCP config refers to, so they never show up in a command line.
+export function runTools(): { args: string[]; env: Record<string, string> } {
+  const args = ["--strict-mcp-config", "--setting-sources", "project,local"];
+  const env: Record<string, string> = { ENABLE_CLAUDEAI_MCP_SERVERS: "false" };
   for (const dir of pluginDirs()) args.push("--plugin-dir", dir);
   const servers: Record<string, unknown> = {};
   if (config.slackUserToken) {
     servers.slack = { type: "http", url: config.slackMcpUrl, headers: { Authorization: "Bearer ${ARJUN_SLACK_TOKEN}" } };
     env.ARJUN_SLACK_TOKEN = config.slackUserToken;
-    deny.push("mcp__claude_ai_Slack");
   }
   if (Object.keys(servers).length) args.push("--mcp-config", JSON.stringify({ mcpServers: servers }));
-  return { args, env, deny };
+  return { args, env };
 }
 
 export function toolViews() {
