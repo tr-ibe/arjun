@@ -265,7 +265,8 @@ test("several accounts can be mains, each paced to its weekly reset ahead of the
 
 test("a run that hits the limit continues the same session on another account", async () => {
   // second is the only fallback with spare and main is at its plan, so the run starts on second.
-  setUsage("main", 99);
+  // (At 99% main's 5-hour window couldn't fit another run; at 96% it can, but it's over its plan.)
+  setUsage("main", 96);
   setUsage("second", 30, 1);
   setUsage("third", 30, 4, { week: 90 });
   await check();

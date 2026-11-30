@@ -93,6 +93,27 @@ test("runs never wait while any account has room: with no spare anywhere, the on
   assert.equal(pick([fullMain, account(2, week(100, 50))]), null);
 });
 
+test("a new run only goes where the runs already there can finish before the 5-hour limit", () => {
+  // The main has spare for the week, but 7 runs on it would take its window past 100% (30 Nov 2026:
+  // a fresh Max main took every run and hit its 5-hour limit in an hour). The fallback takes it.
+  const main = account(1, { ...week(5, 90), ...five(85, 3), running: 6, recent_minutes: 180 });
+  const fb = account(2, { ...week(10, 100), ...five(10, 3) });
+  assert.equal(planOf([main, fb], 1).headroom, false);
+  assert.equal(pick([main, fb]), 2);
+  // With nowhere else to go it still takes the run: runs never wait while an account has room.
+  assert.equal(pick([main, account(2, { ...week(100, 100) })]), 1);
+});
+
+test("with no spare anywhere, runs spread over the accounts instead of piling onto one", () => {
+  // Both owners' shares are used. a2 has a little more room by the readings, but Arjun has been
+  // running 6 runs on it for the last half hour, which the readings don't show yet.
+  const a2 = account(2, { ...week(85, 30), ...five(20, 3), running: 6, recent_minutes: 150 });
+  const a3 = account(3, { ...week(87, 30), ...five(20, 3) });
+  assert.equal(plan([a2, a3], L, S, NOW).reason, "no spare");
+  assert.equal(pick([a2, a3]), 3);
+  assert.equal(pick([{ ...a2, running: 0, recent_minutes: 0 }, a3]), 2);
+});
+
 test("a fallback is planned for the hours its owner doesn't work", () => {
   // Two owners with the same week, one working Tuesday afternoons and one working Tuesday nights.
   const afternoons = new Array(HOURS).fill(0.02);
