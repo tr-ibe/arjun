@@ -45,6 +45,8 @@ export interface RunRow {
   account_id: number | null;
   // When this run's Claude conversation was deleted from disk. Its task can't be continued after that.
   history_removed_at: string | null;
+  // The tokens the run used, per model, as JSON (run_usage.ts). Null until it ends, or if Claude saved none.
+  token_usage: string | null;
   created_at: string;
   started_at: string | null;
   ended_at: string | null;
@@ -202,6 +204,7 @@ db.exec(`
 // Columns added after the first release.
 const runColumns = (db.prepare("PRAGMA table_info(runs)").all() as { name: string }[]).map((c) => c.name);
 if (!runColumns.includes("account_id")) db.exec("ALTER TABLE runs ADD COLUMN account_id INTEGER REFERENCES accounts(id)");
+if (!runColumns.includes("token_usage")) db.exec("ALTER TABLE runs ADD COLUMN token_usage TEXT");
 if (!runColumns.includes("history_removed_at")) {
   db.exec("ALTER TABLE runs ADD COLUMN history_removed_at TEXT");
   // Conversations deleted before Arjun kept track: any finished run whose session file is already gone.

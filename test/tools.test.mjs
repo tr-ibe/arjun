@@ -182,7 +182,7 @@ test("shows who the mytribe CLI is signed in as, and when the sign-in has ended"
   rmSync(signedOut);
 });
 
-test("every run gets Slack's MCP server as Arjun, in place of the account's claude.ai connector", async () => {
+test("every run gets Slack's MCP server as Arjun, and nothing from the account it runs on", async () => {
   const { slack } = (await call("GET", "/api/tools")).data;
   assert.deepEqual([slack.configured, slack.user, slack.team, slack.error], [true, "arjun303", "mytribe", null]);
 
@@ -192,8 +192,25 @@ test("every run gets Slack's MCP server as Arjun, in place of the account's clau
   assert.match(mcp.mcpServers.slack.url, /\/mcp$/);
   assert.equal(mcp.mcpServers.slack.headers.Authorization, "Bearer ${ARJUN_SLACK_TOKEN}");
   assert.ok(!args.join(" ").includes("xoxp-arjun"));
-  assert.deepEqual(JSON.parse(args[args.indexOf("--settings") + 1]).permissions.deny, ["mcp__claude_ai_Slack"]);
+  assert.ok(args.includes("--strict-mcp-config"), "only Arjun's MCP servers, not the account's connectors");
+  assert.equal(args[args.indexOf("--setting-sources") + 1], "project,local");
+  assert.deepEqual(JSON.parse(args[args.indexOf("--settings") + 1]), { cleanupPeriodDays: 60 });
   assert.deepEqual(JSON.parse(readFileSync(join(run.run_dir, "claude-env.json"), "utf8")), ["ARJUN_SLACK_TOKEN"]);
+});
+
+test("saves the tokens each run used, per model and with its subagents, and adds them up per task type", async () => {
+  const run = await runTask();
+  const { total, models } = run.token_usage;
+  // The main message is written as two lines but counts once; the Haiku subagent's file counts too.
+  assert.deepEqual(total, { calls: 2, input: 13, cache_write: 1200, cache_read: 5000, output: 70 });
+  assert.deepEqual(Object.keys(models).sort(), ["claude-haiku-5-5", "sonnet"]);
+  assert.equal(models["claude-haiku-5-5"].output, 20);
+
+  const { data } = await call("GET", "/api/usage");
+  const all = data.types.find((t) => t.type === "(none)");
+  assert.ok(all.runs >= 1);
+  assert.equal(all.per_run.cache_read, 5000);
+  assert.equal((await call("GET", "/api/usage?since=nonsense")).status, 400);
 });
 
 test("says when Slack's MCP server won't let the app in", async () => {
