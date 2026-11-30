@@ -5,6 +5,7 @@ import { config } from "../config.js";
 import { activeCount, isActive, stopRun } from "../runner.js";
 import { checkEffort, checkInt, checkModel, getSettings, isQueuePaused, setQueuePaused, ValidationError } from "../settings.js";
 import { readTimeline } from "../timeline.js";
+import type { RunUsage, TokenCounts } from "../run_usage.js";
 
 function text(name: string, value: unknown, max: number): string {
   if (typeof value !== "string" || !value.trim()) throw new ValidationError(`${name} is required.`);
@@ -31,11 +32,16 @@ function sourceLabel(task: TaskRow): string {
 }
 
 function runView(run: RunRow, positions: Map<number, number>) {
-  const { pid: _pid, ...rest } = run;
+  const { pid: _pid, token_usage, ...rest } = run;
   const account = run.account_id
     ? (db.prepare("SELECT name FROM accounts WHERE id = ?").get(run.account_id) as { name: string } | undefined)
     : undefined;
-  return { ...rest, account_name: account?.name ?? null, queue_position: positions.get(run.id) ?? null };
+  return {
+    ...rest,
+    token_usage: token_usage ? (JSON.parse(token_usage) as RunUsage) : null,
+    account_name: account?.name ?? null,
+    queue_position: positions.get(run.id) ?? null,
+  };
 }
 
 // A continue resumes the conversation of the nearest attempt that started. Once that conversation has
@@ -273,6 +279,52 @@ export async function taskRoutes(app: FastifyInstance) {
     setQueuePaused(paused);
     kick();
     return { queue_paused: paused, running: activeCount() };
+  });
+
+  // Tokens used by runs that ended in a time range (default: the last 24 hours), per task type and model,
+  // with the average per run, so a change to how runs work can be measured before and after.
+  app.get("/api/usage", async (req) => {
+    const q = req.query as Record<string, string | undefined>;
+    const until = q.until ? new Date(q.until) : new Date();
+    const since = q.since ? new Date(q.since) : new Date(until.getTime() - 24 * 3600_000);
+    if (Number.isNaN(since.getTime()) || Number.isNaN(until.getTime())) throw new ValidationError("since and until must be dates.");
+    const rows = db
+      .prepare(
+        `SELECT t.type, r.token_usage FROM runs r JOIN tasks t ON t.id = r.task_id
+          WHERE r.token_usage IS NOT NULL AND r.ended_at >= @since AND r.ended_at < @until
+          ${q.type ? "AND t.type = @type" : ""}`,
+      )
+      .all({ since: since.toISOString(), until: until.toISOString(), type: q.type ?? null }) as {
+      type: string | null;
+      token_usage: string;
+    }[];
+
+    const zero = (): TokenCounts => ({ calls: 0, input: 0, cache_write: 0, cache_read: 0, output: 0 });
+    const add = (into: TokenCounts, from: TokenCounts) => {
+      for (const k of Object.keys(into) as (keyof TokenCounts)[]) into[k] += from[k];
+    };
+    const types = new Map<string, { runs: number; total: TokenCounts; models: Record<string, TokenCounts> }>();
+    for (const row of rows) {
+      const usage = JSON.parse(row.token_usage) as RunUsage;
+      const type = row.type ?? "(none)";
+      const entry = types.get(type) ?? { runs: 0, total: zero(), models: {} };
+      types.set(type, entry);
+      entry.runs++;
+      add(entry.total, usage.total);
+      for (const [model, counts] of Object.entries(usage.models)) add((entry.models[model] ??= zero()), counts);
+    }
+    const perRun = (c: TokenCounts, runs: number): TokenCounts => {
+      const out = zero();
+      for (const k of Object.keys(out) as (keyof TokenCounts)[]) out[k] = Math.round(c[k] / runs);
+      return out;
+    };
+    return {
+      since: since.toISOString(),
+      until: until.toISOString(),
+      types: [...types.entries()]
+        .sort((a, b) => b[1].runs - a[1].runs)
+        .map(([type, e]) => ({ type, runs: e.runs, total: e.total, per_run: perRun(e.total, e.runs), models: e.models })),
+    };
   });
 
   app.get("/api/status", async () => {

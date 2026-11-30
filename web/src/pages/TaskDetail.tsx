@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
-import { api, retryTasks, type Run, type Task, type TimelineEntry } from "../api";
+import { api, retryTasks, type Run, type Task, type TokenCounts, type TimelineEntry } from "../api";
 import { StatusPill } from "../components";
 import { ACTIVE, clock, duration, timeOnly } from "../format";
 import { useReloadable } from "../hooks";
@@ -139,6 +139,7 @@ function LatestCard({
           {run.account_name && `${run.account_name} · `}
           {run.started_at ? duration(run.started_at, run.ended_at) : "not started"}
           {" · "}timeout {run.timeout_min} min
+          {run.token_usage && ` · ${tokens(run.token_usage.total)}`}
         </span>
       </div>
       {run.status === "queued" && !run.summary && (
@@ -244,6 +245,13 @@ function ContinueForm({ task, onContinued }: { task: Task; onContinued: () => vo
   );
 }
 
+const short = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
+
+// Tokens read from the cache, written to it, sent fresh and generated.
+function tokens(t: TokenCounts): string {
+  return `${short(t.cache_read)} cache read, ${short(t.cache_write)} written, ${short(t.input)} in, ${short(t.output)} out`;
+}
+
 function Attempt({ run }: { run: Run }) {
   return (
     <li className="attempt">
@@ -252,6 +260,7 @@ function Attempt({ run }: { run: Run }) {
         <StatusPill status={run.status} />
         <span className="muted mono">{duration(run.started_at, run.ended_at)}</span>
         {run.account_name && <span className="muted">{run.account_name}</span>}
+        {run.token_usage && <span className="muted mono">{tokens(run.token_usage.total)}</span>}
       </div>
       {run.attempt > 1 && <Collapsible text={run.instructions} lines={3} />}
       {(run.summary || run.error) && <div className="sub">{run.summary ?? run.error}</div>}

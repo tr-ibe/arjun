@@ -1,5 +1,13 @@
 export type RunStatus = "queued" | "running" | "done" | "stuck" | "error" | "timeout" | "limited" | "cancelled";
 
+export interface TokenCounts {
+  calls: number;
+  input: number;
+  cache_write: number;
+  cache_read: number;
+  output: number;
+}
+
 export interface Run {
   id: number;
   task_id: number;
@@ -15,6 +23,8 @@ export interface Run {
   exit_code: number | null;
   resets_at: string | null;
   account_name: string | null;
+  // Tokens the run used, from Claude Code's session files, once it has ended.
+  token_usage: { total: TokenCounts; models: Record<string, TokenCounts> } | null;
   created_at: string;
   started_at: string | null;
   ended_at: string | null;

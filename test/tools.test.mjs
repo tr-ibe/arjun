@@ -198,6 +198,21 @@ test("every run gets Slack's MCP server as Arjun, and nothing from the account i
   assert.deepEqual(JSON.parse(readFileSync(join(run.run_dir, "claude-env.json"), "utf8")), ["ARJUN_SLACK_TOKEN"]);
 });
 
+test("saves the tokens each run used, per model and with its subagents, and adds them up per task type", async () => {
+  const run = await runTask();
+  const { total, models } = run.token_usage;
+  // The main message is written as two lines but counts once; the Haiku subagent's file counts too.
+  assert.deepEqual(total, { calls: 2, input: 13, cache_write: 1200, cache_read: 5000, output: 70 });
+  assert.deepEqual(Object.keys(models).sort(), ["claude-haiku-5-5", "sonnet"]);
+  assert.equal(models["claude-haiku-5-5"].output, 20);
+
+  const { data } = await call("GET", "/api/usage");
+  const all = data.types.find((t) => t.type === "(none)");
+  assert.ok(all.runs >= 1);
+  assert.equal(all.per_run.cache_read, 5000);
+  assert.equal((await call("GET", "/api/usage?since=nonsense")).status, 400);
+});
+
 test("says when Slack's MCP server won't let the app in", async () => {
   mcpEnabled = false;
   const { slack } = (await call("POST", "/api/tools/check", {})).data;

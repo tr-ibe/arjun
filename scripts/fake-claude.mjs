@@ -80,11 +80,28 @@ const write = (row) =>
   appendFileSync(sessionFile, `${JSON.stringify({ ...row, sessionId, timestamp: new Date().toISOString() })}\n`);
 const toolId = `toolu_${process.env.RUN_ID}`;
 write({ type: "user", message: { role: "user", content: prompt } });
-write({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `Working on run ${process.env.RUN_ID}.` }] } });
+// One message written as two lines, one per content block, each with the message's usage, as Claude
+// Code does, so usage counts it once. Its model is the one the run asked for.
+const usage = { input_tokens: 10, cache_creation_input_tokens: 1000, cache_read_input_tokens: 5000, output_tokens: 50 };
+const message = { id: `msg_${process.env.RUN_ID}`, role: "assistant", model: flag("--model"), usage };
+write({ type: "assistant", message: { ...message, content: [{ type: "text", text: `Working on run ${process.env.RUN_ID}.` }] } });
 write({
   type: "assistant",
-  message: { role: "assistant", content: [{ type: "tool_use", id: toolId, name: "Bash", input: { command: "echo progress >> progress.txt" } }] },
+  message: { ...message, content: [{ type: "tool_use", id: toolId, name: "Bash", input: { command: "echo progress >> progress.txt" } }] },
 });
+// And a subagent on Haiku, in its own file next to the session.
+const subagents = join(projectDir, sessionId, "subagents");
+mkdirSync(subagents, { recursive: true });
+appendFileSync(
+  join(subagents, `agent-${process.env.RUN_ID}.jsonl`),
+  `${JSON.stringify({
+    type: "assistant",
+    isSidechain: true,
+    sessionId,
+    timestamp: new Date().toISOString(),
+    message: { id: `msg_sub_${process.env.RUN_ID}`, role: "assistant", model: "claude-haiku-5-5", content: [{ type: "text", text: "card" }], usage: { input_tokens: 3, cache_creation_input_tokens: 200, cache_read_input_tokens: 0, output_tokens: 20 } },
+  })}\n`
+);
 appendFileSync("progress.txt", `run ${process.env.RUN_ID}\n`);
 write({
   type: "user",

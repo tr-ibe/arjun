@@ -11,6 +11,7 @@ import { continuePrompt, firstPrompt, LOGIN_FAILED_MESSAGE, RESTART_MESSAGE, USA
 import { detectLoginFailure } from "./routing.js";
 import { findSessionFile } from "./timeline.js";
 import { runTools } from "./tools.js";
+import { readRunUsage } from "./run_usage.js";
 import { CLEANUP_PERIOD_DAYS } from "./account_dir.js";
 
 const TAIL_CHARS = 16_000;
@@ -213,6 +214,15 @@ function finishRun(runId: number, code: number | null, entry: Active, spawnError
         code === 0
           ? "Finished without running update_run."
           : `Exited with code ${code}. ${lastLines(entry.stderr.text, 10)}`.trim();
+    }
+  }
+
+  if (run.session_id && run.started_at) {
+    try {
+      const usage = readRunUsage(run.session_id, run.started_at, fields.ended_at!);
+      if (usage) fields.token_usage = JSON.stringify(usage);
+    } catch (err) {
+      console.warn(`Couldn't read run ${runId}'s token usage: ${(err as Error).message}`);
     }
   }
 

@@ -46,6 +46,12 @@ Nothing of the account's own reaches a run: not its claude.ai connectors (Gmail,
 - **The mytribe CLI's sign-in.** The CLI keeps it in the container's home folder (`~/.mytribe`), not in a Claude account, so every run uses the same one: arjun@mytribe.in. It renews itself, and several runs can share it at once. Arjun runs `mytribe status` every 10 minutes and shows who it's signed in as. If the sign-in ends, sign in again in the container's terminal: `mytribe login arjun@mytribe.in`, then `mytribe login --code <code>` with the code from the email. (`mytribe` runs the CLI from Arjun's copy of the plugin.)
 - **Slack.** Every run gets Slack's own MCP server (`mcp.slack.com`), signed in with Arjun's Slack user token (`SLACK_USER_TOKEN`), so it reads and posts as Arjun whichever Claude account it's on. The account's own claude.ai Slack connector never loads (see above), since it may be signed in as someone else. The token reaches Claude only as the environment variable the MCP config refers to, never on the command line. A run can read it, so it's no more secret than what Arjun's Slack user can do. Arjun checks every 10 minutes that the token works and that Slack's MCP server lets the app in. To set it up, see [SETUP.md → The Slack app](SETUP.md#1-the-slack-app).
 
+## Token usage
+
+When a run ends, Arjun reads the tokens it used from Claude Code's own session files: the session and any subagents it started (`<session>/subagents/`), counting only the calls made between that run's start and end, since a continue resumes the same session. It saves them on the run (`token_usage`) per model: calls, fresh input, cache writes, cache reads and output. The task page shows them on each attempt.
+
+`GET /api/usage?since=…&until=…&type=…` adds them up per task type and model over a time range (the last 24 hours by default), with the average per run, so a change to how runs work can be measured before and after. The code is in `server/run_usage.ts`.
+
 ## Claude accounts
 
 Arjun can use several Claude logins. Each one is a **main** or a **fallback** account, set in its row on the Settings page. At the start, `main` (Claude's usual folder) is the one main account, and every account you add is a fallback.
