@@ -96,6 +96,11 @@ export function startRun(run: RunRow, account: { id: number; config_dir: string 
   };
   for (const key of SECRET_ENV) delete env[key];
   Object.assign(env, tools.env);
+  // Claude Code caches the conversation for an hour by default, and writing that costs twice the input
+  // price; the 5-minute cache costs 1.25x. Every call restarts the 5 minutes, so it only runs out if one
+  // pause between calls passes 5 minutes, which a task's tool calls don't come near (the longest seen
+  // were scouts at under 2 minutes). Slack conversations keep the hour: people reply minutes apart.
+  if (task.source !== "slack") env.CLAUDE_CODE_PROMPT_CACHE_TTL = "5m";
   // Which login Claude uses. Claude's usual folder runs exactly as before (without CLAUDE_CONFIG_DIR, Claude
   // also reads ~/.claude.json). Every account shares one projects folder, so sessions resume on any of them.
   if (account.config_dir !== config.claudeConfigDir) env.CLAUDE_CONFIG_DIR = account.config_dir;

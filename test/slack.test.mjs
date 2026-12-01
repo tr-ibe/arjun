@@ -96,6 +96,7 @@ test("a new DM thread starts a guarded session, and a reply resumes the same one
   assert.equal(mcp.mcpServers.slack.headers.Authorization, "Bearer ${ARJUN_SLACK_TOKEN}");
   assert.ok(args.includes("--strict-mcp-config"));
   assert.equal(settings.cleanupPeriodDays, 60);
+  assert.equal(readFileSync(join(all[0].run_dir, "claude-cache-ttl.txt"), "utf8"), "", "Slack keeps the hour-long cache");
   assert.ok(!JSON.stringify(args).includes("xoxp-"), "the token isn't on the command line");
   assert.deepEqual(JSON.parse(readFileSync(join(all[0].run_dir, "claude-env.json"), "utf8")), ["ARJUN_SLACK_TOKEN"]);
   assert.equal(args[args.indexOf("--model") + 1], "claude-sonnet-5-5");
