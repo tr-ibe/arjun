@@ -195,6 +195,7 @@ test("every run gets Slack's MCP server as Arjun, and nothing from the account i
   assert.ok(args.includes("--strict-mcp-config"), "only Arjun's MCP servers, not the account's connectors");
   assert.equal(args[args.indexOf("--setting-sources") + 1], "project,local");
   assert.deepEqual(JSON.parse(args[args.indexOf("--settings") + 1]), { cleanupPeriodDays: 60 });
+  assert.equal(readFileSync(join(run.run_dir, "claude-cache-ttl.txt"), "utf8"), "5m", "the 5-minute prompt cache");
   assert.deepEqual(JSON.parse(readFileSync(join(run.run_dir, "claude-env.json"), "utf8")), ["ARJUN_SLACK_TOKEN"]);
 });
 
