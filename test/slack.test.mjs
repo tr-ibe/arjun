@@ -79,7 +79,7 @@ test("a new DM thread starts a guarded session, and a reply resumes the same one
   const task = taskFor("D1", first.ts);
   assert.equal(task.source, "slack");
   assert.equal(task.title, "how many leads came in today?");
-  assert.equal(task.model, "claude-sonnet-5-5");
+  assert.equal(task.model, "claude-sonnet-5-6");
   assert.equal(task.effort, "medium");
 
   let all = await settle(task.id, 1);
@@ -99,7 +99,7 @@ test("a new DM thread starts a guarded session, and a reply resumes the same one
   assert.equal(readFileSync(join(all[0].run_dir, "claude-cache-ttl.txt"), "utf8"), "", "Slack keeps the hour-long cache");
   assert.ok(!JSON.stringify(args).includes("xoxp-"), "the token isn't on the command line");
   assert.deepEqual(JSON.parse(readFileSync(join(all[0].run_dir, "claude-env.json"), "utf8")), ["ARJUN_SLACK_TOKEN"]);
-  assert.equal(args[args.indexOf("--model") + 1], "claude-sonnet-5-5");
+  assert.equal(args[args.indexOf("--model") + 1], "claude-sonnet-5-6");
   assert.equal(args[args.indexOf("--effort") + 1], "medium");
 
   await handleMessage(dm("and yesterday?", { thread_ts: first.ts }));
