@@ -35,7 +35,9 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends gh \
  && rm -rf /var/lib/apt/lists/*
 
-RUN npm install -g @anthropic-ai/claude-code
+# Pinned, so changing the version rebuilds this layer (Docker would otherwise reuse the old install).
+# The version also decides which models `opus` and `sonnet` mean: 5.6 needs 2.1.354 or later.
+RUN npm install -g @anthropic-ai/claude-code@2.1.357
 
 # Chromium for Playwright, with the system libraries it needs (only root can install those).
 # Installed globally so skills can use it (mytribe's shortlist screenshots look for it there).

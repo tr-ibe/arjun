@@ -32,7 +32,7 @@ interface Slack {
 const HANDLED_SUBTYPES = ["file_share", "thread_broadcast"];
 // Slack conversations start on these rather than the Settings defaults. Every later turn in the
 // thread keeps the task's model and effort, and a task can still be changed from the console.
-const SLACK_MODEL = "claude-sonnet-5-5";
+const SLACK_MODEL = "claude-sonnet-5-6";
 const SLACK_EFFORT = "medium";
 
 let slack: Slack | null = null;

@@ -56,7 +56,7 @@ export function checkInt(name: string, value: unknown, min: number, max: number)
   return n;
 }
 
-// Accepts the aliases or a full model name such as "claude-sonnet-5-5".
+// Accepts the aliases or a full model name such as "claude-sonnet-5-6".
 export function checkModel(value: unknown): string {
   if (typeof value !== "string" || !/^[a-z0-9][a-z0-9.\-[\]]{1,80}$/i.test(value)) {
     throw new ValidationError(`model must be one of ${MODELS.join(", ")} or a full model name.`);
