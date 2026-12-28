@@ -279,6 +279,7 @@ test("a run that hits the limit continues the same session on another account", 
   assert.equal(next.session_id, limited.session_id);
   const args = JSON.parse(readFileSync(join(next.run_dir, "claude-args.json"), "utf8"));
   assert.ok(args.includes("--resume"));
+  assert.ok(args.includes("--allow-account-switch"), "Claude Code refuses to resume another account's session without it");
 
   const second = byName((await call("GET", "/api/accounts")).data, "second");
   assert.equal(second.state, "Limit reached");
