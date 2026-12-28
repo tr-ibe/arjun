@@ -22,7 +22,11 @@ export const config = {
   claudeConfigDir: process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"),
   claudeBin: process.env.CLAUDE_BIN ?? "claude",
   // A run's conversation is removed once nothing in it has changed for this many days.
-  keepIdleRunsDays: Number(process.env.KEEP_IDLE_RUNS_DAYS ?? 7),
+  keepIdleRunsDays: Number(process.env.KEEP_IDLE_RUNS_DAYS ?? 5),
+  // Sooner than that when the disk is nearly full: below this much free space, the conversations idle
+  // longest go first, until lowDiskTargetGb is free. 0 turns it off.
+  lowDiskGb: Number(process.env.LOW_DISK_GB ?? 10),
+  lowDiskTargetGb: Number(process.env.LOW_DISK_TARGET_GB ?? 20),
   // Extra Claude accounts, one config folder each (the main account uses claudeConfigDir).
   accountsDir: process.env.ACCOUNTS_DIR ?? join(homedir(), "accounts"),
   usageUrl: process.env.CLAUDE_USAGE_URL ?? "https://api.anthropic.com/api/oauth/usage",

@@ -8,7 +8,7 @@ Runs Claude Code tasks unattended. People create tasks in the web UI, other serv
 - **Each run** is `claude -p "<prompt>" --session-id … --model … --effort … --dangerously-skip-permissions`, working in `~/runs/<run_id>/`.
 - **The prompt** tells Claude it's on its own and must finish by running `update_run done|stuck|error "<summary>"`. That command reports to the server over localhost using the `RUN_ID` the server set.
 - **Continue** resumes the same Claude session (`--resume`) in the same folder, with new instructions.
-- **History** is Claude's own session file in `~/.claude/projects`. Arjun removes a run's files once nothing in them has changed for 7 days (`KEEP_IDLE_RUNS_DAYS`), checking every hour and skipping tasks that have a run queued or running. It marks the run first (`history_removed_at`). After that the run's timeline is empty and its task can't be continued from the UI or API; a new reply in a Slack thread starts a fresh session that rereads the thread.
+- **History** is Claude's own session file in `~/.claude/projects`. Arjun removes a run's files once nothing in them has changed for 5 days (`KEEP_IDLE_RUNS_DAYS`), checking every hour and skipping tasks that have a run queued or running. Every 5 minutes it also checks the disk: with less than 10 GB free (`LOW_DISK_GB`), it removes the conversations idle longest, whatever their age, until 20 GB is free (`LOW_DISK_TARGET_GB`), but never one that changed in the last hour. It marks the run first (`history_removed_at`). After that the run's timeline is empty and its task can't be continued from the UI or API; a new reply in a Slack thread starts a fresh session that rereads the thread.
 - **Usage limit:** the run is marked `limited` and a continue is queued automatically. It starts on another Claude account with room, or, if there's only one account, after the reset time.
 - Everything that must survive a redeploy is in `/home/node`, the one volume: Claude's logins and history, `data/arjun.db`, and `runs/`.
 
@@ -137,6 +137,8 @@ If you can't wait, deploy anyway. Any run that was still going ends as "Interrup
 | `SLACK_ALLOWED_USERS` | no | Slack user IDs who may talk to Arjun, comma-separated. Default: every full member of the workspace (no guests, no bots). |
 | `OPENAI_API_KEY` | no | Passed through to Claude Code runs |
 | `PLUGINS` | no | Plugins every run gets, as `<git url>#<folder>`, comma-separated. Default: `https://github.com/tr-ibe/mytribe.git#packages/shared/plugin`. Empty for none. |
+| `KEEP_IDLE_RUNS_DAYS` | no | Days a run's conversation is kept after its last change. Default 5, at least 1. |
+| `LOW_DISK_GB`, `LOW_DISK_TARGET_GB` | no | Below the first (default 10), the oldest conversations are removed until the second (default 20) is free. `LOW_DISK_GB=0` turns it off. |
 | `PORT` | no | Default 3000 |
 
 Everything else (max concurrency, when the main accounts hand runs to the fallbacks, default model, effort, priority, timeout, Slack alerts) is on the Settings page. Claude accounts are added in the container, not with variables.

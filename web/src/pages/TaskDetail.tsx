@@ -306,7 +306,7 @@ function Timeline({ entries, missing }: { entries: TimelineEntry[] | null; missi
       <h2>Timeline</h2>
       {missing && (
         <p className="muted">
-          Part of the history isn't available. A run's steps are removed once it has been idle for 7 days, and a run that never started has none.
+          Part of the history isn't available. A run's steps are removed once it has been idle for 5 days, or sooner when the disk is nearly full, and a run that never started has none.
         </p>
       )}
       {entries.length === 0 && !missing && <p className="muted">Nothing yet. Steps appear here once Claude starts.</p>}
