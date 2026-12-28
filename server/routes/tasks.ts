@@ -51,7 +51,7 @@ function continueBlocked(taskId: number): string | null {
   let run = latestRun(taskId);
   while (run && !run.started_at) run = run.resumed_from_run_id ? getRun(run.resumed_from_run_id) : undefined;
   if (!run?.history_removed_at) return null;
-  return `This task's conversation is no longer kept (Arjun deletes it after ${config.keepIdleRunsDays} days without activity), so it can't be continued. Start a new task instead.`;
+  return `This task's conversation is no longer kept (Arjun deletes it after ${config.keepIdleRunsDays} days without activity, or sooner when the disk is nearly full), so it can't be continued. Start a new task instead.`;
 }
 
 // Attempts that ended without finishing the work. Retrying one continues it with "Try again."

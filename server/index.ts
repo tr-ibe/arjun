@@ -34,6 +34,8 @@ startSessionCleanup(app.log, {
   projectsDir: join(config.claudeConfigDir, "projects"),
   runsDir: config.runsDir,
   maxIdleMs: config.keepIdleRunsDays * 86_400_000,
+  lowDiskGb: config.lowDiskGb,
+  lowDiskTargetGb: config.lowDiskTargetGb,
   inUse: () => new Set((runDirsInUse.all() as { run_dir: string }[]).map((r) => r.run_dir)),
   beforeRemove: (runDir) =>
     db.prepare("UPDATE runs SET history_removed_at = ? WHERE run_dir = ? AND history_removed_at IS NULL").run(now(), runDir),

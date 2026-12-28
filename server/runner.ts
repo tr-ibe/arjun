@@ -69,6 +69,9 @@ export function startRun(run: RunRow, account: { id: number; config_dir: string 
     sessionId = source.session.session_id!;
     runDir = source.session.run_dir!;
     args.push("-p", continuePrompt(task, source.previous, run.instructions), "--resume", sessionId);
+    // Any account may pick up any session. Without this, Claude Code refuses to resume one that was
+    // started on another account.
+    args.push("--allow-account-switch");
   } else {
     sessionId = randomUUID();
     runDir = source?.session.run_dir ?? join(config.runsDir, String(run.id));

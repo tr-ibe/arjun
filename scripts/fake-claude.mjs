@@ -66,6 +66,7 @@ const outcome = onlyIn && onlyIn !== basename(configDir) ? "done" : directive("F
 // Like Claude Code, resuming only works if this account's folder can see the session.
 let history = "";
 if (args.includes("--resume")) {
+  if (!args.includes("--allow-account-switch")) fail("fake-claude: This session was started with another account", 5);
   const projects = join(configDir, "projects");
   const dir = existsSync(projects) && readdirSync(projects).find((d) => existsSync(join(projects, d, `${sessionId}.jsonl`)));
   if (!dir) fail(`No conversation found with session ID: ${sessionId}`, 1);

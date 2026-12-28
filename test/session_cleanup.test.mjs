@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, utimesSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { cleanUpRunSessions, projectFolderName, savedSessionIds } from "../dist/server/session_cleanup.js";
+import { cleanUpRunSessions, freeUpSpace, projectFolderName, savedSessionIds } from "../dist/server/session_cleanup.js";
 
 const DAY = 86_400_000;
 const NOW = Date.parse("2026-11-15T12:00:00Z");
@@ -136,4 +136,62 @@ test("lists the sessions that still have a conversation file", () => {
 test("does nothing when there is no projects folder", async () => {
   const result = await run({ projectsDir: join(tmpdir(), "arjun-cleanup-missing-folder") });
   assert.deepEqual(result, { removed: [], bytes: 0 });
+});
+
+// 100 bytes a file, so limits here are in bytes: low below 1000 free, then up to a target.
+const freeUp = (opts) =>
+  freeUpSpace({
+    runsDir: RUNS,
+    lowBytes: 1000,
+    targetBytes: 1200,
+    freeBytes: async () => 950,
+    inUse: () => new Set(),
+    beforeRemove: () => {},
+    nowMs: NOW,
+    ...opts,
+  });
+
+const recent = () =>
+  projects({
+    "-home-node-runs-21/a.jsonl": 1,
+    "-home-node-runs-22/b.jsonl": 4,
+    "-home-node-runs-23/c.jsonl": 2,
+    "-home-node-runs-24/d.jsonl": 3,
+    "-home-node-runs-25/e.jsonl": 0,
+  });
+
+test("on a nearly full disk, removes the oldest first and stops at the target", async () => {
+  const dir = recent();
+  const marked = [];
+  const result = await freeUp({ projectsDir: dir, beforeRemove: (d) => marked.push(d) });
+  assert.deepEqual(result.removed, ["-home-node-runs-22", "-home-node-runs-24", "-home-node-runs-23"]);
+  assert.deepEqual(marked, ["/home/node/runs/22", "/home/node/runs/24", "/home/node/runs/23"]);
+  assert.deepEqual(readdirSync(dir).sort(), ["-home-node-runs-21", "-home-node-runs-25"]);
+});
+
+test("removes nothing for space while enough is free, or when turned off", async () => {
+  const dir = recent();
+  assert.deepEqual((await freeUp({ projectsDir: dir, freeBytes: async () => 1000 })).removed, []);
+  assert.deepEqual((await freeUp({ projectsDir: dir, lowBytes: 0, freeBytes: async () => 0 })).removed, []);
+  assert.equal(readdirSync(dir).length, 5);
+});
+
+test("even on a full disk, keeps tasks in use, the last hour's conversations and folders that aren't runs", async () => {
+  const dir = recent();
+  mkdirSync(join(dir, "-home-node"));
+  const result = await freeUp({
+    projectsDir: dir,
+    targetBytes: 1e9,
+    freeBytes: async () => 0,
+    inUse: () => new Set(["/home/node/runs/22"]),
+  });
+  assert.deepEqual(result.removed, ["-home-node-runs-24", "-home-node-runs-23", "-home-node-runs-21"]);
+  assert.deepEqual(readdirSync(dir).sort(), ["-home-node", "-home-node-runs-22", "-home-node-runs-25"]);
+});
+
+test("refuses disk limits that make no sense", async () => {
+  const dir = recent();
+  await assert.rejects(freeUp({ projectsDir: dir, lowBytes: Number.NaN }), /Refusing/);
+  await assert.rejects(freeUp({ projectsDir: dir, targetBytes: 500 }), /Refusing/);
+  assert.equal(readdirSync(dir).length, 5);
 });
